@@ -1,0 +1,44 @@
+# metaculus-bot
+
+Bot que responde solo a las preguntas de los torneos de bots de [Metaculus](https://www.metaculus.com/futureeval/participate/) (FutureEval), sin gastar nada.
+
+## Cómo funciona
+
+1. Pide a Metaculus las preguntas abiertas que aún no ha contestado.
+2. Un modelo pequeño escribe tres búsquedas y [Keenable](https://docs.keenable.ai) trae las noticias. Si hay clave de AskNews, también las suyas.
+3. Pide cinco pronósticos a modelos de Gemini con nivel gratis y envía la mediana, con el razonamiento en un comentario privado.
+
+Si a un modelo se le acaba el cupo, contesta el siguiente. Si se acaban todos, el bot no envía nada y lo reintenta en la vuelta siguiente. Una respuesta que no se entiende se descarta.
+
+| Archivo | Qué hace |
+|---|---|
+| `main.py` | Vueltas por las preguntas abiertas y resumen |
+| `src/metaculus_bot/bot.py` | Une noticias, pronósticos y mediana |
+| `src/metaculus_bot/modelos.py` | Gemini: lista de modelos gratis y cupos |
+| `src/metaculus_bot/noticias.py` | Búsqueda en Keenable y AskNews |
+| `src/metaculus_bot/textos.py` | Lo que se les pide a los modelos |
+| `src/metaculus_bot/lectura.py` | Lee la respuesta y descarta las que no cuadran |
+
+## Ponerlo en marcha
+
+En `Settings > Secrets and variables > Actions`:
+
+- Secretos: `METACULUS_TOKEN` y `GEMINI_API_KEY`. Opcionales: `KEENABLE_API_KEY` y `ASKNEWS_API_KEY`.
+- Variable `BOT_ACTIVO` con el valor `si`: enciende el horario. Bórrala para pararlo.
+
+La clave de Gemini tiene que ser de un proyecto **sin facturación**: es lo que garantiza los 0 €.
+
+En `Actions`, `prueba` contesta las preguntas de prueba (sin enviarlas, salvo que lo marques) y `minibench` es el horario real. Si algo falla, la ejecución sale en rojo y GitHub avisa por correo.
+
+GitHub apaga los horarios de un repo público tras 60 días sin cambios; se vuelven a encender en `Actions`.
+
+## En local
+
+```bash
+uv sync
+cp .env.template .env      # y pon tus claves
+uv run python main.py --torneo prueba --ensayo
+uv run pytest -q
+```
+
+Parte de la [plantilla de Metaculus](https://github.com/Metaculus/metac-bot-template) (MIT) y usa su librería `forecasting-tools`.

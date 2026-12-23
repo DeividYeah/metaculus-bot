@@ -1,0 +1,138 @@
+"""Cliente de Gemini que solo usa modelos con nivel gratis.
+
+Si a un modelo se le acaba el cupo, pasa al siguiente de la lista. Si se acaban todos,
+lanza SinCupo y el bot se para: nunca hay un camino que lleve a pagar, siempre que el
+proyecto de Google de la clave no tenga facturación.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+URL = "https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
+
+# De mejor a peor. Todos con nivel gratis en aistudio.google.com/docs/pricing (2026-12-23).
+MODELOS_GRATIS = (
+    "gemini-helium",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+MODELOS_LIGEROS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+
+ESPERA_MAXIMA = 90  # segundos; si Google pide esperar más, se cambia de modelo
+INTENTOS = 3
+
+
+class SinCupo(RuntimeError):
+    """Ningún modelo gratis puede contestar ahora mismo."""
+
+
+class ErrorDeClave(RuntimeError):
+    """La clave no vale: cambiar de modelo no lo arregla."""
+
+
+class Gemini:
+    def __init__(self, clave: str, dormir=time.sleep, plazo: int = 300) -> None:
+        if not clave:
+            raise ErrorDeClave("Falta GEMINI_API_KEY")
+        self._clave = clave
+        self._dormir = dormir
+        self._plazo = plazo
+        self._agotados: set[str] = set()
+        self._cerrojo = threading.Lock()
+
+    def olvidar_agotados(self) -> None:
+        """Al empezar una vuelta: el cupo diario puede haberse renovado."""
+        with self._cerrojo:
+            self._agotados.clear()
+
+    def preguntar(self, texto: str, preferidos: tuple[str, ...]) -> tuple[str, str]:
+        """Devuelve (respuesta, modelo que ha contestado)."""
+        desconocidos = set(preferidos) - set(MODELOS_GRATIS)
+        if desconocidos:
+            raise ValueError(f"Modelos fuera de la lista gratis: {sorted(desconocidos)}")
+        orden = list(dict.fromkeys((*preferidos, *MODELOS_GRATIS)))
+        fallos = []
+        for modelo in orden:
+            if modelo in self._agotados:
+                fallos.append(f"{modelo}: sin cupo")
+                continue
+            respuesta, motivo = self._probar(modelo, texto)
+            if respuesta is not None:
+                return respuesta, modelo
+            logger.warning("%s no contesta: %s", modelo, motivo)
+            fallos.append(f"{modelo}: {motivo}")
+        raise SinCupo("; ".join(fallos))
+
+    def _probar(self, modelo: str, texto: str) -> tuple[str | None, str]:
+        motivo = ""
+        for intento in range(INTENTOS):
+            try:
+                r = requests.post(
+                    URL.format(modelo=modelo),
+                    headers={"x-goog-api-key": self._clave},  # en cabecera: la URL sale en los errores
+                    json={"contents": [{"role": "user", "parts": [{"text": texto}]}]},
+                    timeout=self._plazo,
+                )
+            except requests.RequestException as e:
+                motivo = type(e).__name__
+                self._dormir(5 * (intento + 1))
+                continue
+
+            if r.status_code == 200:
+                respuesta = _texto(r.json())
+                if respuesta:
+                    return respuesta, ""
+                motivo = "respuesta vacía"
+                continue
+            if r.status_code == 429:
+                diario, espera = _leer_429(r)
+                if diario or espera > ESPERA_MAXIMA:
+                    with self._cerrojo:
+                        self._agotados.add(modelo)
+                    return None, "cupo agotado"
+                motivo = "demasiadas peticiones seguidas"
+                self._dormir(espera + 1)
+                continue
+            if r.status_code in (401, 403) or "API_KEY_INVALID" in r.text:
+                raise ErrorDeClave(f"Google rechaza la clave (HTTP {r.status_code})")
+            motivo = f"HTTP {r.status_code}"
+            if r.status_code < 500:  # modelo retirado o petición no admitida: probar otro
+                with self._cerrojo:
+                    self._agotados.add(modelo)
+                return None, motivo
+            self._dormir(5 * (intento + 1))
+        return None, motivo
+
+
+def _texto(datos: dict) -> str:
+    """Junta el texto de la respuesta, sin las partes de razonamiento interno."""
+    candidatos = datos.get("candidates") or [{}]
+    partes = (candidatos[0].get("content") or {}).get("parts") or []
+    return "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
+
+
+def _leer_429(r: requests.Response) -> tuple[bool, float]:
+    """(es el cupo del día, segundos que pide esperar)."""
+    diario, espera = False, 30.0
+    try:
+        detalles = r.json()["error"].get("details", [])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return diario, espera
+    for d in detalles:
+        for v in d.get("violations", []):
+            # Límite 0 = el modelo no tiene nivel gratis para este proyecto.
+            if "PerDay" in v.get("quotaId", "") or str(v.get("quotaValue", "")) == "0":
+                diario = True
+        if m := re.fullmatch(r"([\d.]+)s", str(d.get("retryDelay", ""))):
+            espera = float(m.group(1))
+    return diario, espera

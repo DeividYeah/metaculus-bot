@@ -1,0 +1,151 @@
+"""Recorrido entero contra un Metaculus de mentira que corre en este ordenador."""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from forecasting_tools import MetaculusClient
+
+import main
+from metaculus_bot.bot import BotGratis
+from metaculus_bot.lectura import PERCENTILES
+from metaculus_bot.modelos import SinCupo
+
+
+def post(i, tipo, **extra):
+    pregunta = {
+        "id": 1000 + i, "type": tipo, "status": "open", "title": f"Pregunta {i}", "description": "fondo",
+        "resolution_criteria": "criterio", "fine_print": "", "unit": "", "my_forecasts": {"history": []},
+        "scheduled_close_time": "2027-01-05T00:00:00Z", "scheduled_resolve_time": "2027-01-10T00:00:00Z",
+        "open_time": "2027-01-04T00:00:00Z", "aggregations": {}, "options": None, "group_variable": "", **extra,
+    }
+    return {"id": i, "title": pregunta["title"], "published_at": "2027-01-04T00:00:00Z", "question": pregunta,
+            "projects": {"default_project": {"id": 1, "visibility": "normal"}, "tournament": [{"slug": "minibench"}]}}
+
+
+def escala(lo, hi, cero=None, n=200):
+    return {"scaling": {"range_min": lo, "range_max": hi, "nominal_min": None, "nominal_max": None,
+                        "zero_point": cero, "inbound_outcome_count": n, "continuous_range": None},
+            "open_lower_bound": True, "open_upper_bound": False, "inbound_outcome_count": n}
+
+
+@pytest.fixture
+def metaculus():
+    posts = [
+        post(1, "binary"),
+        post(2, "multiple_choice", options=["Rojo", "Azul, claro", "Otro"]),
+        post(3, "numeric", **escala(0.0, 100.0)),
+        post(4, "date", **escala(1798761600.0, 1830297600.0)),
+        post(5, "binary", my_forecasts={"history": [
+            {"forecast_values": [0.5, 0.5], "start_time": 1.0, "end_time": None}]}),
+    ]
+    enviado = {"pronosticos": {}, "comentarios": {}}
+
+    class Servidor(BaseHTTPRequestHandler):
+        def _responder(self, datos):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(datos).encode())
+
+        def do_GET(self):
+            assert self.headers["Authorization"] == "Token t"
+            self._responder({"results": posts})
+
+        def do_POST(self):
+            datos = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/forecast/"):
+                enviado["pronosticos"][datos[0]["question"]] = datos[0]
+                for p in posts:  # Metaculus recuerda lo contestado
+                    if p["question"]["id"] == datos[0]["question"]:
+                        p["question"]["my_forecasts"] = posts[4]["question"]["my_forecasts"]
+            else:
+                enviado["comentarios"][datos["on_post"]] = datos
+            self._responder({})
+
+        def log_message(self, *a):
+            pass
+
+    s = ThreadingHTTPServer(("127.0.0.1", 0), Servidor)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    cliente = MetaculusClient(
+        f"http://127.0.0.1:{s.server_port}/api", token="t",
+        sleep_seconds_between_requests=0, sleep_jitter_seconds=0,
+    )
+    yield cliente, enviado
+    s.shutdown()
+
+
+class GeminiFalso:
+    """Contesta según lo que pide el texto. La primera respuesta binaria es ilegible a propósito."""
+
+    def __init__(self):
+        self.probabilidades = iter([None, 10, 20, 30, 40, 90])
+        self.cerrojo = threading.Lock()
+        self.sin_cupo = False
+
+    def preguntar(self, texto, preferidos):
+        if self.sin_cupo:
+            raise SinCupo("todo agotado")
+        if "search queries" in texto:
+            return "- una\n- dos\n- tres", preferidos[0]
+        if '"probability"' in texto:
+            with self.cerrojo:
+                p = next(self.probabilidades)
+            return ("no sé" if p is None else f'FINAL: {{"probability": {p}}}'), preferidos[0]
+        if "Rojo" in texto:
+            return 'FINAL: {"Rojo": 70, "Azul, claro": 30, "Otro": 0}', preferidos[0]
+        if "YYYY" in texto:
+            dias = {str(p): f"2027-0{i + 1}-01" for i, p in enumerate(PERCENTILES)}
+            return "FINAL: " + json.dumps(dias), preferidos[0]
+        return "FINAL: " + json.dumps({str(p): p for p in PERCENTILES}), preferidos[0]
+
+
+class BuscadorFalso:
+    def __init__(self, texto="# Titular\nnoticia"):
+        self.texto = texto
+
+    def informe(self, consultas):
+        self.consultas = consultas
+        return self.texto
+
+
+def test_contesta_todo_una_vez(metaculus):
+    cliente, enviado = metaculus
+    pendientes = {}
+    gemini, buscador = GeminiFalso(), BuscadorFalso()
+    # Dos vueltas con bots nuevos, como en main: la segunda no debe repetir nada.
+    for esperadas in (4, 0):
+        bot = BotGratis(gemini, buscador, publish_reports_to_metaculus=True, metaculus_client=cliente)
+        assert main.vuelta(bot, cliente, "minibench", pendientes) == esperadas
+    assert pendientes == {}
+    assert buscador.consultas == ["una", "dos", "tres"]
+
+    p = enviado["pronosticos"]
+    assert set(p) == {1001, 1002, 1003, 1004}  # la 5 ya estaba contestada
+    assert p[1001]["probability_yes"] == pytest.approx(0.30)  # mediana
+    assert sum(p[1002]["probability_yes_per_category"].values()) == pytest.approx(1)
+    for q in (1003, 1004):
+        cdf = p[q]["continuous_cdf"]
+        assert len(cdf) == 201 and cdf[-1] == pytest.approx(1) and cdf == sorted(cdf)
+    assert 0.4 < p[1003]["continuous_cdf"][100] < 0.6
+
+    assert set(enviado["comentarios"]) == {1, 2, 3, 4}
+    assert all(c["is_private"] and "gemini-helium" in c["text"] for c in enviado["comentarios"].values())
+
+
+def test_ensayo_no_envia(metaculus):
+    cliente, enviado = metaculus
+    bot = BotGratis(GeminiFalso(), BuscadorFalso(""), publish_reports_to_metaculus=False, metaculus_client=cliente)
+    assert main.vuelta(bot, cliente, "minibench", {}) == 4
+    assert enviado == {"pronosticos": {}, "comentarios": {}}
+    assert bot.sin_noticias == 4
+
+
+def test_sin_cupo_no_envia_y_queda_anotado(metaculus):
+    cliente, enviado = metaculus
+    gemini, pendientes = GeminiFalso(), {}
+    gemini.sin_cupo = True
+    bot = BotGratis(gemini, BuscadorFalso(), publish_reports_to_metaculus=True, metaculus_client=cliente)
+    assert main.vuelta(bot, cliente, "minibench", pendientes) == 0
+    assert len(pendientes) == 4 and "todo agotado" in str(pendientes)
+    assert enviado["pronosticos"] == {}

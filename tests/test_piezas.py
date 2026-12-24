@@ -107,6 +107,13 @@ def test_corte_de_red_se_reintenta(monkeypatch):
     assert g.preguntar("t", ("gemini-helium",))[0] == "si"
 
 
+def test_saturado_o_lento_cambia_de_modelo(monkeypatch):
+    fallo = {"gemini-helium": Resp(503), "gemini-4-hydrogen": requests.Timeout()}
+    g, pedidos, _ = gemini_con(monkeypatch, lambda m, n: fallo.get(m) or ok("si"))
+    assert g.preguntar("t", ("gemini-helium",)) == ("si", "gemini-3.8-flash")
+    assert pedidos == ["gemini-helium"] * 2 + ["gemini-4-hydrogen", "gemini-3.8-flash"]
+
+
 def test_clave_mala_y_modelo_de_pago(monkeypatch):
     g, pedidos, _ = gemini_con(monkeypatch, lambda m, n: Resp(403))
     with pytest.raises(modelos.ErrorDeClave):

@@ -26,6 +26,7 @@ jobs:
       - run: uv sync --locked --no-dev
       - run: uv run --no-dev python main.py --torneo minibench --minutos 300 --cada 15
         env:
+          PYTHONUNBUFFERED: "1"  # que el registro salga al momento
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}

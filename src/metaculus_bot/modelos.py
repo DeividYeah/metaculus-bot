@@ -30,6 +30,7 @@ MODELOS_LIGEROS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 ESPERA_MAXIMA = 90  # segundos; si Google pide esperar más, se cambia de modelo
 INTENTOS = 3
+INTENTOS_SATURADO = 2  # Google responde 503 a menudo en el nivel gratis: mejor cambiar de modelo
 
 
 class SinCupo(RuntimeError):
@@ -41,7 +42,7 @@ class ErrorDeClave(RuntimeError):
 
 
 class Gemini:
-    def __init__(self, clave: str, dormir=time.sleep, plazo: int = 300) -> None:
+    def __init__(self, clave: str, dormir=time.sleep, plazo: int = 180) -> None:
         if not clave:
             raise ErrorDeClave("Falta GEMINI_API_KEY")
         self._clave = clave
@@ -74,8 +75,9 @@ class Gemini:
         raise SinCupo("; ".join(fallos))
 
     def _probar(self, modelo: str, texto: str) -> tuple[str | None, str]:
-        motivo = ""
+        motivo, saturado = "", 0
         for intento in range(INTENTOS):
+            inicio = time.monotonic()
             try:
                 r = requests.post(
                     URL.format(modelo=modelo),
@@ -85,12 +87,15 @@ class Gemini:
                 )
             except requests.RequestException as e:
                 motivo = type(e).__name__
+                if isinstance(e, requests.Timeout):
+                    return None, motivo  # ya ha esperado bastante
                 self._dormir(5 * (intento + 1))
                 continue
 
             if r.status_code == 200:
                 respuesta = _texto(r.json())
                 if respuesta:
+                    logger.info("%s contesta en %.0f s", modelo, time.monotonic() - inicio)
                     return respuesta, ""
                 motivo = "respuesta vacía"
                 continue
@@ -110,7 +115,10 @@ class Gemini:
                 with self._cerrojo:
                     self._agotados.add(modelo)
                 return None, motivo
-            self._dormir(5 * (intento + 1))
+            saturado += 1
+            if saturado == INTENTOS_SATURADO:
+                break
+            self._dormir(5)
         return None, motivo
 
 

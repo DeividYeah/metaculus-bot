@@ -7,6 +7,10 @@ on:
         description: "Enviar los pronósticos de prueba a Metaculus"
         type: boolean
         default: false
+      maximo:
+        description: "Cuántas preguntas"
+        type: number
+        default: 4
 permissions:
   contents: read
 concurrency:
@@ -23,8 +27,9 @@ jobs:
           version: "0.13.1"
           python-version: "3.12"
       - run: uv sync --locked --no-dev
-      - run: uv run --no-dev python main.py --torneo prueba ${{ !inputs.enviar && '--ensayo' || '' }}
+      - run: uv run --no-dev python main.py --torneo prueba --maximo ${{ inputs.maximo }} ${{ !inputs.enviar && '--ensayo' || '' }}
         env:
+          PYTHONUNBUFFERED: "1"  # que el registro salga al momento
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}

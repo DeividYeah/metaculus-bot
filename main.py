@@ -31,11 +31,13 @@ TORNEOS = {
 
 
 def vuelta(
-    bot: BotGratis, cliente: MetaculusClient, torneo: int | str, pendientes: dict[str, str]
+    bot: BotGratis, cliente: MetaculusClient, torneo: int | str, pendientes: dict[str, str],
+    maximo: int | None = None,
 ) -> int:
     """Una pasada por las preguntas abiertas. Devuelve cuántas contesta y anota en pendientes las que fallan."""
     preguntas = [q for q in cliente.get_all_open_questions_from_tournament(torneo) if not q.already_forecasted]
     preguntas.sort(key=lambda q: (q.close_time is None, q.close_time))  # primero las que cierran antes
+    preguntas = preguntas[:maximo]
     informes = asyncio.run(bot.forecast_questions(preguntas, return_exceptions=True))
     contestadas = 0
     for q, x in zip(preguntas, informes, strict=True):
@@ -56,6 +58,7 @@ def main() -> int:
     ap.add_argument("--ensayo", action="store_true", help="pronostica sin enviar nada a Metaculus")
     ap.add_argument("--minutos", type=float, default=0, help="tiempo que sigue mirando (0 = una vuelta)")
     ap.add_argument("--cada", type=float, default=15, help="minutos entre vueltas")
+    ap.add_argument("--maximo", type=int, help="preguntas por vuelta, para pruebas cortas")
     a = ap.parse_args()
 
     dotenv.load_dotenv()
@@ -79,7 +82,7 @@ def main() -> int:
             gemini, buscador, publish_reports_to_metaculus=not a.ensayo, metaculus_client=cliente
         )
         try:
-            total += vuelta(bot, cliente, TORNEOS[a.torneo], pendientes)
+            total += vuelta(bot, cliente, TORNEOS[a.torneo], pendientes, a.maximo)
             pendientes.pop("vuelta", None)
         except Exception as e:  # noqa: BLE001 - Metaculus caído un momento: se reintenta en la siguiente
             pendientes["vuelta"] = f"{type(e).__name__}: {e}"[:300]

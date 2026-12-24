@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 # repetir el mismo; si uno no tiene cupo, contesta el siguiente de la lista gratis.
 TURNOS = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium", "gemini-4-hydrogen")
 
+A_LA_VEZ = 3  # preguntas en marcha al mismo tiempo
+
 
 class BotGratis(ForecastBot):
     def __init__(self, gemini: Gemini, buscador: Buscador, **kw) -> None:
@@ -45,7 +47,7 @@ class BotGratis(ForecastBot):
         )
         self._gemini = gemini
         self._buscador = buscador
-        self._una_a_una = asyncio.Semaphore(1)
+        self._hueco = asyncio.Semaphore(A_LA_VEZ)
         self._turnos: dict[int | None, Any] = {}
         self.sin_noticias = 0  # preguntas contestadas a ciegas: se avisa al final
 
@@ -54,8 +56,9 @@ class BotGratis(ForecastBot):
         return {}  # los modelos los lleva Gemini, no la librería (que usaría claves de pago)
 
     async def _run_individual_question(self, question: MetaculusQuestion):
-        # De una en una: el nivel gratis admite pocas peticiones por minuto.
-        async with self._una_a_una:
+        # Pocas a la vez: el nivel gratis admite pocas peticiones por minuto.
+        async with self._hueco:
+            logger.info("Empieza %s", question.page_url)
             self._turnos[question.id_of_question] = itertools.cycle(TURNOS)
             return await super()._run_individual_question(question)
 

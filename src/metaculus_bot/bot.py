@@ -1,4 +1,4 @@
-"""El bot: busca noticias, pide cinco pronósticos y envía la mediana."""
+"""El bot: busca noticias, pide tres pronósticos y envía la mediana."""
 from __future__ import annotations
 
 import asyncio
@@ -21,14 +21,16 @@ from forecasting_tools import (
 )
 
 from . import lectura, textos
-from .modelos import MODELOS_LIGEROS, Gemini, SinCupo
+from .modelos import MODELOS_GRATIS, MODELOS_LIGEROS, Gemini, SinCupo
 from .noticias import Buscador, asknews
 
 logger = logging.getLogger(__name__)
 
-# Qué modelo empieza en cada uno de los cinco pronósticos. Mezclar modelos ayuda más que
-# repetir el mismo; si uno no tiene cupo, contesta el siguiente de la lista gratis.
-TURNOS = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium", "gemini-4-hydrogen")
+# Los modelos buenos se turnan: cada pregunta usa tres distintos y la siguiente empieza por otro.
+# MiniBench abre sus 60 preguntas en unos tres días y cada modelo da unas 20 respuestas al día:
+# con cinco pronósticos por pregunta, el cupo se acabaría a mitad del día.
+PRONOSTICOS = 3
+BUENOS = tuple(m for m in MODELOS_GRATIS if m not in MODELOS_LIGEROS)
 
 A_LA_VEZ = 3  # preguntas en marcha al mismo tiempo
 
@@ -39,11 +41,11 @@ class BotGratis(ForecastBot):
     def __init__(self, gemini: Gemini, buscador: Buscador, esperar_buenos: bool = True, **kw) -> None:
         # Sin resumen: gastaría cupo y nadie lo lee. Sin metadatos: el comentario acaba siendo público.
         super().__init__(
-            predictions_per_research_report=len(TURNOS),
+            predictions_per_research_report=PRONOSTICOS,
             enable_summarize_research=False,
             extra_metadata_in_explanation=False,
             skip_previously_forecasted_questions=True,
-            required_successful_predictions=0.4,
+            required_successful_predictions=0.6,
             parameters_to_exclude_from_config_dict=["gemini", "buscador", "esperar_buenos"],
             llms={},
             **kw,
@@ -52,7 +54,7 @@ class BotGratis(ForecastBot):
         self._buscador = buscador
         self._esperar_buenos = esperar_buenos
         self._hueco = asyncio.Semaphore(A_LA_VEZ)
-        self._turnos: dict[int | None, Any] = {}
+        self._turnos = itertools.cycle(BUENOS)
         self.sin_noticias = 0  # preguntas contestadas a ciegas: se avisa al final
 
     @classmethod
@@ -63,7 +65,6 @@ class BotGratis(ForecastBot):
         # Pocas a la vez: el nivel gratis admite pocas peticiones por minuto.
         async with self._hueco:
             logger.info("Empieza %s", question.page_url)
-            self._turnos[question.id_of_question] = itertools.cycle(TURNOS)
             return await super()._run_individual_question(question)
 
     async def run_research(self, question: MetaculusQuestion) -> str:
@@ -83,7 +84,7 @@ class BotGratis(ForecastBot):
 
     async def _pronosticar(self, question: MetaculusQuestion, texto: str, leer: Callable[[str], Any]):
         """Un pronóstico. Si la respuesta no se entiende, la pide una vez más."""
-        turno = next(self._turnos[question.id_of_question])
+        turno = next(self._turnos)
         ligeros = not self._esperar_buenos or _cierra_pronto(question)
         for intento in range(2):
             respuesta, modelo = await asyncio.to_thread(self._gemini.preguntar, texto, (turno,), ligeros)

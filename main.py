@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "src"))
@@ -58,6 +59,8 @@ def estado(cliente: MetaculusClient, torneo: int | str) -> None:
     con_fecha = sorted((q for q in preguntas if q.open_time), key=lambda q: q.open_time, reverse=True)
     contestadas = sum(bool(q.already_forecasted) for q in preguntas)
     print(f"{torneo}: {len(preguntas)} preguntas leídas, {contestadas} contestadas por el bot")
+    por_dia = Counter(f"{q.open_time:%d/%m}" for q in reversed(con_fecha))
+    print("  abiertas por día: " + ", ".join(f"{dia}: {n}" for dia, n in por_dia.items()))
     for q in con_fecha[:15]:
         print(f"  abre {q.open_time:%d/%m %H:%M} cierra {q.close_time:%d/%m %H:%M} {q.state} "
               f"{'contestada' if q.already_forecasted else '-'} {q.tournament_slugs} {q.page_url}")

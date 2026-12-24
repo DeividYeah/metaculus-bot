@@ -80,7 +80,7 @@ class GeminiFalso:
     """Contesta según lo que pide el texto. La primera respuesta binaria es ilegible a propósito."""
 
     def __init__(self):
-        self.probabilidades = iter([None, 10, 20, 30, 40, 90])
+        self.probabilidades = iter([None, 10, 30, 90])
         self.cerrojo = threading.Lock()
         self.sin_cupo = False
 
@@ -131,7 +131,7 @@ def test_contesta_todo_una_vez(metaculus):
     assert 0.4 < p[1003]["continuous_cdf"][100] < 0.6
 
     assert set(enviado["comentarios"]) == {1, 2, 3, 4}
-    assert all(c["is_private"] and "gemini-helium" in c["text"] for c in enviado["comentarios"].values())
+    assert all(c["is_private"] and "Model: gemini-" in c["text"] for c in enviado["comentarios"].values())
 
 
 def test_ensayo_no_envia(metaculus):

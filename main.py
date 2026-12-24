@@ -79,7 +79,7 @@ def main() -> int:
         gemini.olvidar_agotados()
         # Un bot nuevo por vuelta: sus cerrojos pertenecen al bucle de asyncio de esa vuelta.
         bot = BotGratis(
-            gemini, buscador, publish_reports_to_metaculus=not a.ensayo, metaculus_client=cliente
+            gemini, buscador, a.torneo != "prueba", publish_reports_to_metaculus=not a.ensayo, metaculus_client=cliente
         )
         try:
             total += vuelta(bot, cliente, TORNEOS[a.torneo], pendientes, a.maximo)

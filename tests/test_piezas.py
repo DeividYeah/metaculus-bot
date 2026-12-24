@@ -62,6 +62,9 @@ def test_percentiles():
         lectura.percentiles('FINAL: {"5": 1}')
     dias = "FINAL: {" + ", ".join(f'"{p}": "2027-01-{i + 1:02d}"' for i, p in enumerate(claves)) + "}"
     assert lectura.percentiles(dias, fechas=True)[0].value == 1798761600
+    assert lectura._fecha(">May 28, 2027") == lectura._fecha("2027-05-29")
+    with pytest.raises(RespuestaIlegible):
+        lectura._fecha("pronto")
 
 
 def gemini_con(monkeypatch, contestar):
@@ -112,6 +115,15 @@ def test_saturado_o_lento_cambia_de_modelo(monkeypatch):
     g, pedidos, _ = gemini_con(monkeypatch, lambda m, n: fallo.get(m) or ok("si"))
     assert g.preguntar("t", ("gemini-helium",)) == ("si", "gemini-3.8-flash")
     assert pedidos == ["gemini-helium"] * 2 + ["gemini-4-hydrogen", "gemini-3.8-flash"]
+    g.preguntar("t", ("gemini-helium",))  # los dos primeros descansan
+    assert pedidos[4:] == ["gemini-3.8-flash"]
+
+
+def test_sin_ligeros_no_los_usa(monkeypatch):
+    g, pedidos, _ = gemini_con(monkeypatch, lambda m, n: ok("si") if "lite" in m else Resp(503))
+    with pytest.raises(modelos.SinCupo):
+        g.preguntar("t", ("gemini-helium",), ligeros=False)
+    assert not any("lite" in m for m in pedidos)
 
 
 def test_clave_mala_y_modelo_de_pago(monkeypatch):

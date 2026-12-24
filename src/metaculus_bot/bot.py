@@ -5,6 +5,7 @@ import asyncio
 import itertools
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from forecasting_tools import (
@@ -31,9 +32,11 @@ TURNOS = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-heli
 
 A_LA_VEZ = 3  # preguntas en marcha al mismo tiempo
 
+MARGEN = timedelta(minutes=75)  # a menos de esto del cierre, valen también los modelos ligeros
+
 
 class BotGratis(ForecastBot):
-    def __init__(self, gemini: Gemini, buscador: Buscador, **kw) -> None:
+    def __init__(self, gemini: Gemini, buscador: Buscador, esperar_buenos: bool = True, **kw) -> None:
         # Sin resumen: gastaría cupo y nadie lo lee. Sin metadatos: el comentario acaba siendo público.
         super().__init__(
             predictions_per_research_report=len(TURNOS),
@@ -41,12 +44,13 @@ class BotGratis(ForecastBot):
             extra_metadata_in_explanation=False,
             skip_previously_forecasted_questions=True,
             required_successful_predictions=0.4,
-            parameters_to_exclude_from_config_dict=["gemini", "buscador"],
+            parameters_to_exclude_from_config_dict=["gemini", "buscador", "esperar_buenos"],
             llms={},
             **kw,
         )
         self._gemini = gemini
         self._buscador = buscador
+        self._esperar_buenos = esperar_buenos
         self._hueco = asyncio.Semaphore(A_LA_VEZ)
         self._turnos: dict[int | None, Any] = {}
         self.sin_noticias = 0  # preguntas contestadas a ciegas: se avisa al final
@@ -80,8 +84,9 @@ class BotGratis(ForecastBot):
     async def _pronosticar(self, question: MetaculusQuestion, texto: str, leer: Callable[[str], Any]):
         """Un pronóstico. Si la respuesta no se entiende, la pide una vez más."""
         turno = next(self._turnos[question.id_of_question])
+        ligeros = not self._esperar_buenos or _cierra_pronto(question)
         for intento in range(2):
-            respuesta, modelo = await asyncio.to_thread(self._gemini.preguntar, texto, (turno,))
+            respuesta, modelo = await asyncio.to_thread(self._gemini.preguntar, texto, (turno,), ligeros)
             try:
                 valor = leer(respuesta)
             except ValueError as e:  # incluye RespuestaIlegible y los controles de la librería
@@ -122,6 +127,11 @@ class BotGratis(ForecastBot):
             textos.fecha(question, research),
             lambda t: _distribucion(lectura.percentiles(t, fechas=True), question),
         )
+
+
+def _cierra_pronto(question: MetaculusQuestion) -> bool:
+    """Si queda tiempo, mejor esperar a la vuelta siguiente que contestar solo con modelos ligeros."""
+    return question.close_time is None or question.close_time - datetime.now(UTC) < MARGEN
 
 
 def _distribucion(percentiles: list, question: NumericQuestion | DateQuestion) -> NumericDistribution:

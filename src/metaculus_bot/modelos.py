@@ -29,6 +29,7 @@ MODELOS_GRATIS = (
 MODELOS_LIGEROS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 ESPERA_MAXIMA = 90  # segundos; si Google pide esperar más, se cambia de modelo
+DESCANSO = 300  # segundos sin volver a probar un modelo saturado o demasiado lento
 INTENTOS = 3
 INTENTOS_SATURADO = 2  # Google responde 503 a menudo en el nivel gratis: mejor cambiar de modelo
 
@@ -49,6 +50,7 @@ class Gemini:
         self._dormir = dormir
         self._plazo = plazo
         self._agotados: set[str] = set()
+        self._descansan: dict[str, float] = {}  # modelo -> cuándo se puede volver a probar
         self._cerrojo = threading.Lock()
 
     def olvidar_agotados(self) -> None:
@@ -56,16 +58,23 @@ class Gemini:
         with self._cerrojo:
             self._agotados.clear()
 
-    def preguntar(self, texto: str, preferidos: tuple[str, ...]) -> tuple[str, str]:
-        """Devuelve (respuesta, modelo que ha contestado)."""
+    def preguntar(
+        self, texto: str, preferidos: tuple[str, ...], ligeros: bool = True
+    ) -> tuple[str, str]:
+        """Devuelve (respuesta, modelo que ha contestado). Sin ligeros, solo valen los modelos buenos."""
         desconocidos = set(preferidos) - set(MODELOS_GRATIS)
         if desconocidos:
             raise ValueError(f"Modelos fuera de la lista gratis: {sorted(desconocidos)}")
         orden = list(dict.fromkeys((*preferidos, *MODELOS_GRATIS)))
+        if not ligeros:
+            orden = [m for m in orden if m not in MODELOS_LIGEROS]
         fallos = []
         for modelo in orden:
             if modelo in self._agotados:
                 fallos.append(f"{modelo}: sin cupo")
+                continue
+            if time.monotonic() < self._descansan.get(modelo, 0):
+                fallos.append(f"{modelo}: saturado")
                 continue
             respuesta, motivo = self._probar(modelo, texto)
             if respuesta is not None:
@@ -88,7 +97,8 @@ class Gemini:
             except requests.RequestException as e:
                 motivo = type(e).__name__
                 if isinstance(e, requests.Timeout):
-                    return None, motivo  # ya ha esperado bastante
+                    self._descansan[modelo] = time.monotonic() + DESCANSO
+                    return None, motivo
                 self._dormir(5 * (intento + 1))
                 continue
 
@@ -101,6 +111,7 @@ class Gemini:
                 continue
             if r.status_code == 429:
                 diario, espera = _leer_429(r)
+                logger.info("%s: límite %s, esperar %.0f s", modelo, _cuotas(r), espera)
                 if diario or espera > ESPERA_MAXIMA:
                     with self._cerrojo:
                         self._agotados.add(modelo)
@@ -117,6 +128,7 @@ class Gemini:
                 return None, motivo
             saturado += 1
             if saturado == INTENTOS_SATURADO:
+                self._descansan[modelo] = time.monotonic() + DESCANSO
                 break
             self._dormir(5)
         return None, motivo
@@ -127,6 +139,11 @@ def _texto(datos: dict) -> str:
     candidatos = datos.get("candidates") or [{}]
     partes = (candidatos[0].get("content") or {}).get("parts") or []
     return "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
+
+
+def _cuotas(r: requests.Response) -> str:
+    """Qué límite se ha pasado y cuánto vale: Google no publica los del nivel gratis."""
+    return " ".join(re.findall(r'"quota(?:Id|Value)":\s*"([^"]+)"', r.text)) or "sin detalle"
 
 
 def _leer_429(r: requests.Response) -> tuple[bool, float]:

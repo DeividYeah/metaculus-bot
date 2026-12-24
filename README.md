@@ -8,7 +8,7 @@ Bot que responde solo a las preguntas de los torneos de bots de [Metaculus](http
 2. Un modelo pequeño escribe tres búsquedas y [Keenable](https://docs.keenable.ai) trae las noticias. Si hay clave de AskNews, también las suyas.
 3. Pide cinco pronósticos a modelos de Gemini con nivel gratis y envía la mediana, con el razonamiento en un comentario privado.
 
-Si a un modelo se le acaba el cupo, contesta el siguiente. Si se acaban todos, el bot no envía nada y lo reintenta en la vuelta siguiente. Una respuesta que no se entiende se descarta.
+Si a un modelo se le acaba el cupo, contesta el siguiente. Los modelos pequeños solo pronostican si falta poco para que cierre la pregunta; si no, el bot espera a que haya uno bueno libre. Si se acaban todos, el bot no envía nada y lo reintenta en la vuelta siguiente. Una respuesta que no se entiende se descarta.
 
 | Archivo | Qué hace |
 |---|---|

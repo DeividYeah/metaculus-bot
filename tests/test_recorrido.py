@@ -1,13 +1,14 @@
 """Recorrido entero contra un Metaculus de mentira que corre en este ordenador."""
 import json
 import threading
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from forecasting_tools import MetaculusClient
+from forecasting_tools import BinaryQuestion, MetaculusClient
 
 import main
-from metaculus_bot.bot import BotGratis
+from metaculus_bot.bot import BotGratis, _cierra_pronto
 from metaculus_bot.lectura import PERCENTILES
 from metaculus_bot.modelos import SinCupo
 
@@ -83,7 +84,7 @@ class GeminiFalso:
         self.cerrojo = threading.Lock()
         self.sin_cupo = False
 
-    def preguntar(self, texto, preferidos):
+    def preguntar(self, texto, preferidos, ligeros=True):
         if self.sin_cupo:
             raise SinCupo("todo agotado")
         if "search queries" in texto:
@@ -149,3 +150,11 @@ def test_sin_cupo_no_envia_y_queda_anotado(metaculus):
     assert main.vuelta(bot, cliente, "minibench", pendientes) == 0
     assert len(pendientes) == 4 and "todo agotado" in str(pendientes)
     assert enviado["pronosticos"] == {}
+
+
+def test_solo_acepta_ligeros_cerca_del_cierre():
+    ahora = datetime.now(UTC)
+    q = BinaryQuestion(question_text="x", close_time=ahora + timedelta(hours=2))
+    assert not _cierra_pronto(q)
+    q.close_time = ahora + timedelta(minutes=30)
+    assert _cierra_pronto(q)

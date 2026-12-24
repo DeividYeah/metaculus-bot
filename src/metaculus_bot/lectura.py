@@ -16,6 +16,7 @@ from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 
 MINIMO, MAXIMO = 0.02, 0.98  # fuera de aquí se arriesga mucho por ganar casi nada
 MINIMO_OPCION = 0.01
+DIA = 86400
 PERCENTILES = (5, 10, 20, 40, 60, 80, 90, 95)
 
 
@@ -85,8 +86,14 @@ def percentiles(texto: str, fechas: bool = False) -> list[Percentile]:
 
 
 def _fecha(x) -> float:
-    try:
-        d = datetime.fromisoformat(str(x))
-    except ValueError as e:
-        raise RespuestaIlegible(f"Fecha ilegible: {x!r}") from e
-    return (d if d.tzinfo else d.replace(tzinfo=UTC)).timestamp()
+    """Fecha en segundos. Los modelos copian a veces el límite de la pregunta como ">May 28, 2027"."""
+    texto = str(x).strip()
+    margen = {"<": -DIA, ">": DIA}.get(texto[:1], 0)
+    texto = texto.lstrip("<>= ")
+    for leer in (datetime.fromisoformat, lambda t: datetime.strptime(t, "%B %d, %Y").replace(tzinfo=UTC)):
+        try:
+            d = leer(texto)
+        except ValueError:
+            continue
+        return (d if d.tzinfo else d.replace(tzinfo=UTC)).timestamp() + margen
+    raise RespuestaIlegible(f"Fecha ilegible: {x!r}")

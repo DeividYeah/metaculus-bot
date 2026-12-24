@@ -1,5 +1,6 @@
 # Mira cada 15 minutos si hay preguntas nuevas y las contesta.
-# GitHub retrasa mucho los horarios de los repos pequeños, así que cada ejecución se queda 40 minutos mirando.
+# GitHub retrasa mucho los horarios de los repos pequeños, así que cada ejecución se queda 5 horas
+# mirando y la siguiente espera en cola. Solo con el repo público: en uno privado gastaría los minutos del mes.
 name: minibench
 on:
   schedule:
@@ -13,9 +14,9 @@ concurrency:
 jobs:
   pronosticar:
     # El horario no hace nada hasta crear la variable BOT_ACTIVO = si (Settings > Actions > Variables).
-    if: vars.BOT_ACTIVO == 'si' || github.event_name == 'workflow_dispatch'
+    if: (vars.BOT_ACTIVO == 'si' || github.event_name == 'workflow_dispatch') && !github.event.repository.private
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.3.0
@@ -23,7 +24,7 @@ jobs:
           version: "0.13.1"
           python-version: "3.12"
       - run: uv sync --locked --no-dev
-      - run: uv run --no-dev python main.py --torneo minibench --minutos 40 --cada 15
+      - run: uv run --no-dev python main.py --torneo minibench --minutos 300 --cada 15
         env:
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

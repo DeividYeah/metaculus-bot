@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 import dotenv
-from forecasting_tools import MetaculusClient
+from forecasting_tools import ApiFilter, MetaculusClient
 
 from metaculus_bot.bot import BotGratis
 from metaculus_bot.modelos import Gemini
@@ -52,6 +52,17 @@ def vuelta(
     return contestadas
 
 
+def estado(cliente: MetaculusClient, torneo: int | str) -> None:
+    """Cuántas preguntas tiene el torneo, cuáles son las últimas y cuántas ha contestado el bot."""
+    preguntas = asyncio.run(cliente.get_questions_matching_filter(ApiFilter(allowed_tournaments=[torneo])))
+    con_fecha = sorted((q for q in preguntas if q.open_time), key=lambda q: q.open_time, reverse=True)
+    contestadas = sum(bool(q.already_forecasted) for q in preguntas)
+    print(f"{torneo}: {len(preguntas)} preguntas leídas, {contestadas} contestadas por el bot")
+    for q in con_fecha[:15]:
+        print(f"  abre {q.open_time:%d/%m %H:%M} cierra {q.close_time:%d/%m %H:%M} {q.state} "
+              f"{'contestada' if q.already_forecasted else '-'} {q.tournament_slugs} {q.page_url}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--torneo", choices=TORNEOS, default="minibench")
@@ -59,6 +70,7 @@ def main() -> int:
     ap.add_argument("--minutos", type=float, default=0, help="tiempo que sigue mirando (0 = una vuelta)")
     ap.add_argument("--cada", type=float, default=15, help="minutos entre vueltas")
     ap.add_argument("--maximo", type=int, help="preguntas por vuelta, para pruebas cortas")
+    ap.add_argument("--estado", action="store_true", help="solo enseña las preguntas del torneo")
     a = ap.parse_args()
 
     dotenv.load_dotenv()
@@ -69,6 +81,9 @@ def main() -> int:
         return 1
 
     cliente = MetaculusClient()
+    if a.estado:
+        estado(cliente, TORNEOS[a.torneo])
+        return 0
     gemini = Gemini(os.environ["GEMINI_API_KEY"])
     buscador = Buscador(os.getenv("KEENABLE_API_KEY"))
 

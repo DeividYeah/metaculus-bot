@@ -158,3 +158,9 @@ def test_solo_acepta_ligeros_cerca_del_cierre():
     assert not _cierra_pronto(q)
     q.close_time = ahora + timedelta(minutes=30)
     assert _cierra_pronto(q)
+
+
+def test_estado(metaculus, capsys):
+    main.estado(metaculus[0], "minibench")
+    salida = capsys.readouterr().out
+    assert "5 preguntas leídas, 1 contestadas" in salida and "cierra 05/01 00:00" in salida

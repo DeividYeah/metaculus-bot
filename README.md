@@ -21,14 +21,11 @@ Si a un modelo se le acaba el cupo, contesta el siguiente. Los modelos pequeños
 
 ## Ponerlo en marcha
 
-En `Settings > Secrets and variables > Actions`:
+Secretos, en `Settings > Secrets and variables > Actions`: `METACULUS_TOKEN` y `GEMINI_API_KEY`. Opcionales: `KEENABLE_API_KEY` y `ASKNEWS_API_KEY`.
 
-- Secretos: `METACULUS_TOKEN` y `GEMINI_API_KEY`. Opcionales: `KEENABLE_API_KEY` y `ASKNEWS_API_KEY`.
-- Variable `BOT_ACTIVO` con el valor `si`: enciende el horario. Bórrala para pararlo.
+Cupo gratis medido el 2026-12-24: 20 peticiones al día en Gemini 3.8 Flash y otras 20 en 3.6 Flash. La clave de Gemini tiene que ser de un proyecto **sin facturación**: es lo que garantiza los 0 €.
 
-La clave de Gemini tiene que ser de un proyecto **sin facturación**: es lo que garantiza los 0 €.
-
-En `Actions`, `prueba` contesta las preguntas de prueba (sin enviarlas, salvo que lo marques) y `minibench` es el horario real. Si algo falla, la ejecución sale en rojo y GitHub avisa por correo.
+En `Actions`, `prueba` contesta las preguntas de prueba (sin enviarlas, salvo que lo marques) y `minibench` es el horario real; para pararlo, `Actions > minibench > ... > Disable workflow`. Si algo falla, la ejecución sale en rojo y GitHub avisa por correo.
 
 GitHub apaga los horarios de un repo público tras 60 días sin cambios; se vuelven a encender en `Actions`.
 

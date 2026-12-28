@@ -31,6 +31,7 @@ MODELOS_LIGEROS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 ESPERA_MAXIMA = 90  # segundos; si Google pide esperar más, se cambia de modelo
 DESCANSO = 300  # segundos sin volver a probar un modelo saturado o demasiado lento
 INTENTOS = 3
+# El plazo es largo a propósito: una petición abandonada gasta cupo igual que una contestada.
 INTENTOS_SATURADO = 2  # Google responde 503 a menudo en el nivel gratis: mejor cambiar de modelo
 
 
@@ -43,7 +44,7 @@ class ErrorDeClave(RuntimeError):
 
 
 class Gemini:
-    def __init__(self, clave: str, dormir=time.sleep, plazo: int = 180) -> None:
+    def __init__(self, clave: str, dormir=time.sleep, plazo: int = 480) -> None:
         if not clave:
             raise ErrorDeClave("Falta GEMINI_API_KEY")
         self._clave = clave

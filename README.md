@@ -25,7 +25,7 @@ Secretos, en `Settings > Secrets and variables > Actions`: `METACULUS_TOKEN` y `
 
 Cupo gratis medido el 2026-12-24: 20 peticiones al día en Gemini 3.8 Flash y otras 20 en 3.6 Flash. La clave de Gemini tiene que ser de un proyecto **sin facturación**: es lo que garantiza los 0 €.
 
-En `Actions`, `prueba` contesta las preguntas de prueba (sin enviarlas, salvo que lo marques) y `minibench` es el horario real; para pararlo, `Actions > minibench > ... > Disable workflow`. Si algo falla, la ejecución sale en rojo y GitHub avisa por correo.
+En `Actions`, `prueba` contesta las preguntas de prueba (sin enviarlas, salvo que lo marques) y `minibench` es el horario real; cada ejecución deja lanzada la siguiente. Para pararlo, `Actions > minibench > ... > Disable workflow`. Si algo falla, la ejecución sale en rojo y GitHub avisa por correo.
 
 GitHub apaga los horarios de un repo público tras 60 días sin cambios; se vuelven a encender en `Actions`.
 

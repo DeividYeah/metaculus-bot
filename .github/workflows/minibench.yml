@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: write      # para dejar lanzada la ejecución siguiente
 concurrency:
   group: pronosticos      # nunca dos a la vez: contestarían lo mismo
   cancel-in-progress: false
@@ -16,16 +17,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
+      - run: echo "INICIO=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.3.0
         with:
           version: "0.13.1"
           python-version: "3.12"
       - run: uv sync --locked --no-dev
-      - run: uv run --no-dev python main.py --torneo minibench --minutos 300 --cada 15
+      - run: uv run --no-dev python main.py --torneo minibench --minutos 280 --cada 15
         env:
           PYTHONUNBUFFERED: "1"  # que el registro salga al momento
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
           ASKNEWS_API_KEY: ${{ secrets.ASKNEWS_API_KEY }}
+      # El horario de GitHub deja huecos de más de una hora. Al desactivar el workflow, la cadena se corta sola.
+      - name: Dejar lanzada la siguiente
+        if: ${{ !cancelled() }}
+        run: |
+          # Si ha durado poco es que algo va mal: no encadenar fallos sin parar, ya lo reintentará el horario.
+          if [ $(( $(date +%s) - INICIO )) -gt 3600 ]; then
+            gh workflow run minibench.yml --repo "$GITHUB_REPOSITORY" --ref main
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}

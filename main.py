@@ -13,6 +13,7 @@ import os
 import sys
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "src"))
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 import dotenv
 from forecasting_tools import ApiFilter, MetaculusClient
 
-from metaculus_bot.bot import BotGratis
+from metaculus_bot.bot import BotGratis, Memoria
 from metaculus_bot.modelos import Gemini
 from metaculus_bot.noticias import Buscador
 
@@ -32,7 +33,7 @@ TORNEOS = {
 
 
 def vuelta(
-    bot: BotGratis, cliente: MetaculusClient, torneo: int | str, pendientes: dict[str, str],
+    bot: BotGratis, cliente: MetaculusClient, torneo: int | str, pendientes: dict[str, datetime | None],
     maximo: int | None = None,
 ) -> int:
     """Una pasada por las preguntas abiertas. Devuelve cuántas contesta y anota en pendientes las que fallan."""
@@ -44,8 +45,8 @@ def vuelta(
     for q, x in zip(preguntas, informes, strict=True):
         clave = f"{q.page_url} ({q.id_of_question})"  # en un grupo, varias preguntas comparten página
         if isinstance(x, BaseException):
-            pendientes[clave] = str(x)[:300]
-            print(f"  FALLO: {clave}: {pendientes[clave]}")
+            pendientes[clave] = q.close_time
+            print(f"  sin contestar aún: {clave}: {str(x)[-300:]}")
         else:
             contestadas += 1
             pendientes.pop(clave, None)
@@ -92,27 +93,33 @@ def main() -> int:
 
     fin = time.monotonic() + a.minutos * 60
     total, sin_noticias = 0, 0
-    pendientes: dict[str, str] = {}
+    pendientes: dict[str, datetime | None] = {}
+    memoria = Memoria()
+    averia = ""
     while True:
         gemini.olvidar_agotados()
         # Un bot nuevo por vuelta: sus cerrojos pertenecen al bucle de asyncio de esa vuelta.
         bot = BotGratis(
-            gemini, buscador, a.torneo != "prueba", publish_reports_to_metaculus=not a.ensayo, metaculus_client=cliente
+            gemini, buscador, a.torneo != "prueba", memoria, publish_reports_to_metaculus=not a.ensayo, metaculus_client=cliente
         )
         try:
             total += vuelta(bot, cliente, TORNEOS[a.torneo], pendientes, a.maximo)
-            pendientes.pop("vuelta", None)
+            averia = ""
         except Exception as e:  # noqa: BLE001 - Metaculus caído un momento: se reintenta en la siguiente
-            pendientes["vuelta"] = f"{type(e).__name__}: {e}"[:300]
-            print(f"  FALLO en la vuelta: {pendientes['vuelta']}")
+            averia = f"{type(e).__name__}: {e}"[:300]
+            print(f"  FALLO en la vuelta: {averia}")
         sin_noticias += bot.sin_noticias
         if a.ensayo or time.monotonic() + a.cada * 60 > fin:
             break
         time.sleep(a.cada * 60)
 
-    print(f"Contestadas: {total}. Sin contestar por fallo: {len(pendientes)}. Sin noticias: {sin_noticias}.")
+    # Una pregunta que sigue abierta no es un fallo: la recoge la ejecución siguiente.
+    ahora = datetime.now(UTC)
+    perdidas = [k for k, cierre in pendientes.items() if a.torneo == "prueba" or (cierre and cierre <= ahora)]
+    print(f"Contestadas: {total}. Perdidas: {len(perdidas)}. En espera: {len(pendientes) - len(perdidas)}. "
+          f"Sin noticias: {sin_noticias}.")
     # Salir con error hace que GitHub avise por correo: un fallo callado es lo peor que puede pasar.
-    return 1 if pendientes or sin_noticias else 0
+    return 1 if perdidas or averia or sin_noticias else 0
 
 
 if __name__ == "__main__":

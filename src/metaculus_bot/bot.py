@@ -37,8 +37,20 @@ A_LA_VEZ = 3  # preguntas en marcha al mismo tiempo
 MARGEN = timedelta(minutes=75)  # a menos de esto del cierre, valen también los modelos ligeros
 
 
+class Memoria:
+    """Lo ya conseguido de cada pregunta, para que un reintento no vuelva a gastar cupo."""
+
+    def __init__(self) -> None:
+        self.noticias: dict[int | None, str] = {}
+        self.pronosticos: dict[int | None, list[ReasonedPrediction]] = {}
+
+    def olvidar(self, pregunta: int | None) -> None:
+        self.noticias.pop(pregunta, None)
+        self.pronosticos.pop(pregunta, None)
+
+
 class BotGratis(ForecastBot):
-    def __init__(self, gemini: Gemini, buscador: Buscador, esperar_buenos: bool = True, **kw) -> None:
+    def __init__(self, gemini: Gemini, buscador: Buscador, esperar_buenos: bool = True, memoria: Memoria | None = None, **kw) -> None:
         # Sin resumen: gastaría cupo y nadie lo lee. Sin metadatos: el comentario acaba siendo público.
         super().__init__(
             predictions_per_research_report=PRONOSTICOS,
@@ -46,13 +58,15 @@ class BotGratis(ForecastBot):
             extra_metadata_in_explanation=False,
             skip_previously_forecasted_questions=True,
             required_successful_predictions=0.6,
-            parameters_to_exclude_from_config_dict=["gemini", "buscador", "esperar_buenos"],
+            parameters_to_exclude_from_config_dict=["gemini", "buscador", "esperar_buenos", "memoria"],
             llms={},
             **kw,
         )
         self._gemini = gemini
         self._buscador = buscador
         self._esperar_buenos = esperar_buenos
+        self._memoria = memoria or Memoria()
+        self._usables: dict[int | None, list[ReasonedPrediction]] = {}
         self._hueco = asyncio.Semaphore(A_LA_VEZ)
         self._turnos = itertools.cycle(BUENOS)
         self.sin_noticias = 0  # preguntas contestadas a ciegas: se avisa al final
@@ -65,9 +79,16 @@ class BotGratis(ForecastBot):
         # Pocas a la vez: el nivel gratis admite pocas peticiones por minuto.
         async with self._hueco:
             logger.info("Empieza %s", question.page_url)
-            return await super()._run_individual_question(question)
+            clave = question.id_of_question
+            self._usables[clave] = list(self._memoria.pronosticos.get(clave, []))
+            informe = await super()._run_individual_question(question)
+            self._memoria.olvidar(clave)
+            return informe
 
     async def run_research(self, question: MetaculusQuestion) -> str:
+        guardado = self._memoria.noticias.get(question.id_of_question)
+        if guardado:
+            return guardado
         try:
             texto, _ = await asyncio.to_thread(
                 self._gemini.preguntar, textos.consultas(question), MODELOS_LIGEROS
@@ -80,10 +101,14 @@ class BotGratis(ForecastBot):
         if not informe:
             self.sin_noticias += 1
             logger.error("Sin noticias para %s", question.page_url)
+        self._memoria.noticias[question.id_of_question] = informe
         return informe
 
     async def _pronosticar(self, question: MetaculusQuestion, texto: str, leer: Callable[[str], Any]):
         """Un pronóstico. Si la respuesta no se entiende, la pide una vez más."""
+        clave = question.id_of_question
+        if self._usables[clave]:
+            return self._usables[clave].pop()
         turno = next(self._turnos)
         ligeros = not self._esperar_buenos or _cierra_pronto(question)
         for intento in range(2):
@@ -95,7 +120,9 @@ class BotGratis(ForecastBot):
                 if intento:
                     raise
                 continue
-            return ReasonedPrediction(prediction_value=valor, reasoning=f"Model: {modelo}\n\n{respuesta}")
+            pronostico = ReasonedPrediction(prediction_value=valor, reasoning=f"Model: {modelo}\n\n{respuesta}")
+            self._memoria.pronosticos.setdefault(clave, []).append(pronostico)
+            return pronostico
 
     async def _run_forecast_on_binary(
         self, question: BinaryQuestion, research: str

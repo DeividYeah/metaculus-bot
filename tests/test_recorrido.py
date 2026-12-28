@@ -1,4 +1,5 @@
 """Recorrido entero contra un Metaculus de mentira que corre en este ordenador."""
+import asyncio
 import json
 import threading
 from datetime import UTC, datetime, timedelta
@@ -8,7 +9,7 @@ import pytest
 from forecasting_tools import BinaryQuestion, MetaculusClient
 
 import main
-from metaculus_bot.bot import BotGratis, _cierra_pronto
+from metaculus_bot.bot import BotGratis, Memoria, _cierra_pronto
 from metaculus_bot.lectura import PERCENTILES
 from metaculus_bot.modelos import SinCupo
 
@@ -148,7 +149,7 @@ def test_sin_cupo_no_envia_y_queda_anotado(metaculus):
     gemini.sin_cupo = True
     bot = BotGratis(gemini, BuscadorFalso(), publish_reports_to_metaculus=True, metaculus_client=cliente)
     assert main.vuelta(bot, cliente, "minibench", pendientes) == 0
-    assert len(pendientes) == 4 and "todo agotado" in str(pendientes)
+    assert len(pendientes) == 4
     assert enviado["pronosticos"] == {}
 
 
@@ -164,3 +165,33 @@ def test_estado(metaculus, capsys):
     main.estado(metaculus[0], "minibench")
     salida = capsys.readouterr().out
     assert "5 preguntas leídas, 1 contestadas" in salida and "cierra 05/01 00:00" in salida
+
+
+def test_reintento_aprovecha_lo_conseguido(metaculus):
+    cliente, enviado = metaculus
+    memoria, pedidos = Memoria(), []
+
+    class SoloUna(GeminiFalso):
+        """Contesta un pronóstico y se queda sin cupo hasta que se le repone."""
+        cupo = 1
+
+        def preguntar(self, texto, preferidos, ligeros=True):
+            if "search queries" in texto:
+                pedidos.append("noticias")
+                return "una", preferidos[0]
+            if self.cupo == 0:
+                raise SinCupo("agotado")
+            self.cupo -= 1
+            pedidos.append("pronostico")
+            return 'FINAL: {"probability": 40}', preferidos[0]
+
+    gemini = SoloUna()
+    pregunta = next(q for q in cliente.get_all_open_questions_from_tournament("x") if q.id_of_question == 1001)
+    for cupo in (1, 2):
+        gemini.cupo = cupo
+        bot = BotGratis(gemini, BuscadorFalso(), True, memoria, publish_reports_to_metaculus=True,
+                        metaculus_client=cliente)
+        asyncio.run(bot.forecast_questions([pregunta], return_exceptions=True))
+        assert bool(enviado["pronosticos"]) == (cupo == 2)
+    assert pedidos == ["noticias"] + ["pronostico"] * 3
+    assert memoria.pronosticos == {} and memoria.noticias == {}

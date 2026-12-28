@@ -1,0 +1,28 @@
+# Red de seguridad: si "minibench" está encendido y no hay ninguna ejecución suya en marcha ni en cola, lanza una.
+# Va aparte porque, si el horario lanzara "minibench" directamente, GitHub cancelaría las que esperan en cola
+# y avisaría de cada cancelación como si algo hubiera fallado.
+name: vigilante
+on:
+  schedule:
+    - cron: "7,27,47 * * * *"
+  workflow_dispatch:
+permissions:
+  actions: write
+concurrency:
+  group: vigilante
+jobs:
+  vigilar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUTA: repos/${{ github.repository }}/actions/workflows/minibench.yml
+        run: |
+          estado=$(gh api "$RUTA" --jq .state)
+          vivas=$(gh api "$RUTA/runs?per_page=20" --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          echo "minibench: $estado, $vivas en marcha o en cola"
+          if [ "$estado" = active ] && [ "$vivas" -eq 0 ]; then
+            gh api -X POST "$RUTA/dispatches" -f ref=main
+            echo "Lanzada una nueva"
+          fi

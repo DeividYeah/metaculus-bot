@@ -1,10 +1,8 @@
 # Mira cada 15 minutos si hay preguntas nuevas y las contesta.
-# GitHub retrasa mucho los horarios de los repos pequeños, así que cada ejecución se queda 5 horas
-# mirando y la siguiente espera en cola. Solo con el repo público: en uno privado gastaría los minutos del mes.
+# GitHub retrasa mucho los horarios de los repos pequeños, así que cada ejecución se queda casi 5 horas
+# mirando y al acabar lanza la siguiente; si la cadena se rompe, la retoma "vigilante". Solo con el repo público: en uno privado gastaría los minutos del mes.
 name: minibench
 on:
-  schedule:
-    - cron: "7,27,47 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,7 +33,7 @@ jobs:
       - name: Dejar lanzada la siguiente
         if: ${{ !cancelled() }}
         run: |
-          # Si ha durado poco es que algo va mal: no encadenar fallos sin parar, ya lo reintentará el horario.
+          # Si ha durado poco es que algo va mal: no encadenar fallos sin parar, ya lo reintentará "vigilante".
           if [ $(( $(date +%s) - INICIO )) -gt 3600 ]; then
             gh workflow run minibench.yml --repo "$GITHUB_REPOSITORY" --ref main
           fi

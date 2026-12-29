@@ -151,3 +151,18 @@ def test_noticias_mezcla_consultas_sin_repetir(monkeypatch):
     assert informe.index("http://a0") < informe.index("http://b0") < informe.index("http://a1")
     assert informe.count("scomun") == 1 and informe.count("pagina ") == 3
     assert noticias.Buscador(dormir=lambda s: None).informe(["rota"]) == ""
+
+
+def test_pide_razonar_y_si_no_se_admite_pregunta_sin_ello(monkeypatch):
+    niveles = []
+
+    def post(url, **kw):
+        nivel = kw["json"].get("generationConfig", {}).get("thinkingConfig", {}).get("thinkingLevel")
+        niveles.append(nivel)
+        return Resp(400) if nivel else ok("si")
+
+    monkeypatch.setattr(modelos.requests, "post", post)
+    g = modelos.Gemini("clave", dormir=lambda s: None)
+    assert g.preguntar("t", ("gemini-helium",)) == ("si", "gemini-helium")
+    g.preguntar("t", ("gemini-helium",))
+    assert niveles == ["high", None, None]  # la segunda vez ya no gasta un intento

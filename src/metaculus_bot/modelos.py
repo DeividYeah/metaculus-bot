@@ -31,7 +31,9 @@ MODELOS_LIGEROS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 ESPERA_MAXIMA = 90  # segundos; si Google pide esperar más, se cambia de modelo
 DESCANSO = 300  # segundos sin volver a probar un modelo saturado o demasiado lento
 INTENTOS = 3
-# El plazo es largo a propósito: una petición abandonada gasta cupo igual que una contestada.
+# El cupo va por peticiones, así que pensar más no cuesta. Sin pedirlo, los modelos pequeños apenas razonan
+# ("minimal") y los demás se quedan en "medium": ai.google.dev/gemini-api/docs/generate-content/thinking
+RAZONAMIENTO = {"generationConfig": {"thinkingConfig": {"thinkingLevel": "high"}}}
 INTENTOS_SATURADO = 2  # Google responde 503 a menudo en el nivel gratis: mejor cambiar de modelo
 
 
@@ -44,7 +46,8 @@ class ErrorDeClave(RuntimeError):
 
 
 class Gemini:
-    def __init__(self, clave: str, dormir=time.sleep, plazo: int = 480) -> None:
+    def __init__(self, clave: str, dormir=time.sleep, plazo: int = 600) -> None:
+        # El plazo es largo a propósito: una petición abandonada gasta cupo igual que una contestada.
         if not clave:
             raise ErrorDeClave("Falta GEMINI_API_KEY")
         self._clave = clave
@@ -52,6 +55,7 @@ class Gemini:
         self._plazo = plazo
         self._agotados: set[str] = set()
         self._descansan: dict[str, float] = {}  # modelo -> cuándo se puede volver a probar
+        self._sin_nivel: set[str] = set()  # modelos que no admiten que se les pida razonar más
         self._cerrojo = threading.Lock()
 
     def olvidar_agotados(self) -> None:
@@ -92,7 +96,8 @@ class Gemini:
                 r = requests.post(
                     URL.format(modelo=modelo),
                     headers={"x-goog-api-key": self._clave},  # en cabecera: la URL sale en los errores
-                    json={"contents": [{"role": "user", "parts": [{"text": texto}]}]},
+                    json={"contents": [{"role": "user", "parts": [{"text": texto}]}],
+                          **({} if modelo in self._sin_nivel else RAZONAMIENTO)},
                     timeout=self._plazo,
                 )
             except requests.RequestException as e:
@@ -123,6 +128,10 @@ class Gemini:
             if r.status_code in (401, 403) or "API_KEY_INVALID" in r.text:
                 raise ErrorDeClave(f"Google rechaza la clave (HTTP {r.status_code})")
             motivo = f"HTTP {r.status_code}"
+            if r.status_code == 400 and modelo not in self._sin_nivel:
+                logger.info("%s no admite razonamiento alto, se le pregunta sin él", modelo)
+                self._sin_nivel.add(modelo)
+                continue
             if r.status_code < 500:  # modelo retirado o petición no admitida: probar otro
                 with self._cerrojo:
                     self._agotados.add(modelo)

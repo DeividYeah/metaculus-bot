@@ -12,6 +12,7 @@ import main
 from metaculus_bot.bot import BotGratis, Memoria, _cierra_pronto
 from metaculus_bot.lectura import PERCENTILES
 from metaculus_bot.modelos import SinCupo
+from metaculus_bot.revision import revisar
 
 
 def post(i, tipo, **extra):
@@ -41,6 +42,7 @@ def metaculus():
         post(5, "binary", my_forecasts={"history": [
             {"forecast_values": [0.5, 0.5], "start_time": 1.0, "end_time": None}]}),
     ]
+    cerrada = post(6, "binary", resolution="yes", my_forecasts={"score_data": {"spot_peer_score": 31.0}})
     enviado = {"pronosticos": {}, "comentarios": {}}
 
     class Servidor(BaseHTTPRequestHandler):
@@ -51,7 +53,17 @@ def metaculus():
 
         def do_GET(self):
             assert self.headers["Authorization"] == "Token t"
-            self._responder({"results": posts})
+            ruta = self.path.split("?")[0]
+            if ruta.endswith("/users/me"):
+                self._responder({"id": 7})
+            elif "/leaderboards/" in ruta:
+                self._responder({"entries": [{"user": {"id": 7}, "rank": 3, "score": 12.5}, {"user": None}]})
+            elif "/comments/" in ruta:
+                self._responder({"results": [{"text": "Model: gemini-3.8-flash"}]})
+            elif ruta.endswith("/posts/6/"):
+                self._responder(cerrada)
+            else:
+                self._responder({"results": posts})
 
         def do_POST(self):
             datos = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -195,3 +207,15 @@ def test_reintento_aprovecha_lo_conseguido(metaculus):
         assert bool(enviado["pronosticos"]) == (cupo == 2)
     assert pedidos == ["noticias"] + ["pronostico"] * 3
     assert memoria.pronosticos == {} and memoria.noticias == {}
+
+
+def test_revision_lee_notas_y_puesto(metaculus):
+    cliente, _ = metaculus
+    contestada = next(q for q in main.todas(cliente, "x") if q.already_forecasted)
+    abierta = contestada.model_copy(update={"close_time": datetime.now(UTC) + timedelta(hours=1)})
+    cerrada = contestada.model_copy(update={
+        "id_of_post": 6, "id_of_question": 1006, "close_time": datetime.now(UTC) - timedelta(hours=1)})
+    texto = revisar(cliente, [abierta, cerrada])
+    assert "puesto 3, 12.5 puntos, 2 participantes" in texto
+    assert "Contestadas y cerradas: 1. Todas: 1 con nota, +31.0" in texto
+    assert "+31.0 binary, salió yes, buenos" in texto

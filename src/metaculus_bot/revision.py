@@ -95,8 +95,13 @@ def informe(respuestas: list[Respuesta], peores: int = 10) -> str:
 
 def puesto(cliente: MetaculusClient, preguntas: list) -> str:
     """Puesto del bot en la clasificación de la ronda, si Metaculus ya la enseña."""
-    torneos = {t["id"]: t.get("name", "") for q in preguntas
-               for t in (q.api_json.get("projects") or {}).get("tournament", []) if "id" in t}
+    torneos = {}
+    for q in preguntas:
+        proyectos = q.api_json.get("projects") or {}
+        for t in [proyectos.get("default_project"), *proyectos.get("tournament", []),
+                  *proyectos.get("question_series", [])]:
+            if t and "id" in t:
+                torneos[t["id"]] = t.get("name", "")
     yo, lineas = cliente.get_current_user_id(), []
     for i, nombre in torneos.items():
         try:
@@ -113,5 +118,5 @@ def puesto(cliente: MetaculusClient, preguntas: list) -> str:
 
 
 def revisar(cliente: MetaculusClient, preguntas: list) -> str:
-    return informe(leer(cliente, preguntas)) + "\n" + puesto(cliente, preguntas)
+    return puesto(cliente, preguntas) + "\n" + informe(leer(cliente, preguntas))
 

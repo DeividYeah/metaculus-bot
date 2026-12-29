@@ -19,11 +19,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 import dotenv
-from forecasting_tools import ApiFilter, MetaculusClient
+from forecasting_tools import ApiFilter, MetaculusClient, MetaculusQuestion
 
 from metaculus_bot.bot import BotGratis, Memoria
 from metaculus_bot.modelos import Gemini
 from metaculus_bot.noticias import Buscador
+from metaculus_bot.revision import revisar
 
 TORNEOS = {
     "minibench": MetaculusClient.CURRENT_MINIBENCH_ID,
@@ -54,9 +55,13 @@ def vuelta(
     return contestadas
 
 
+def todas(cliente: MetaculusClient, torneo: int | str) -> list[MetaculusQuestion]:
+    return asyncio.run(cliente.get_questions_matching_filter(ApiFilter(allowed_tournaments=[torneo])))
+
+
 def estado(cliente: MetaculusClient, torneo: int | str) -> None:
     """Cuántas preguntas tiene el torneo, cuáles son las últimas y cuántas ha contestado el bot."""
-    preguntas = asyncio.run(cliente.get_questions_matching_filter(ApiFilter(allowed_tournaments=[torneo])))
+    preguntas = todas(cliente, torneo)
     con_fecha = sorted((q for q in preguntas if q.open_time), key=lambda q: q.open_time, reverse=True)
     contestadas = sum(bool(q.already_forecasted) for q in preguntas)
     print(f"{torneo}: {len(preguntas)} preguntas leídas, {contestadas} contestadas por el bot")
@@ -75,6 +80,7 @@ def main() -> int:
     ap.add_argument("--cada", type=float, default=15, help="minutos entre vueltas")
     ap.add_argument("--maximo", type=int, help="preguntas por vuelta, para pruebas cortas")
     ap.add_argument("--estado", action="store_true", help="solo enseña las preguntas del torneo")
+    ap.add_argument("--revisar", action="store_true", help="solo enseña las notas de lo contestado y los fallos")
     a = ap.parse_args()
 
     dotenv.load_dotenv()
@@ -87,6 +93,9 @@ def main() -> int:
     cliente = MetaculusClient()
     if a.estado:
         estado(cliente, TORNEOS[a.torneo])
+        return 0
+    if a.revisar:
+        print(revisar(cliente, todas(cliente, TORNEOS[a.torneo])))
         return 0
     gemini = Gemini(os.environ["GEMINI_API_KEY"])
     buscador = Buscador(os.getenv("KEENABLE_API_KEY"))

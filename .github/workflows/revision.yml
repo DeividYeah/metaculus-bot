@@ -1,0 +1,22 @@
+# A mano: enseña las notas y los fallos de lo ya contestado en MiniBench. No gasta cupo ni envía nada.
+name: revision
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  revision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.1"
+          python-version: "3.12"
+      - run: uv sync --locked --no-dev
+      - run: |
+          uv run --no-dev python main.py --torneo minibench --revisar
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

@@ -1,13 +1,14 @@
 """Lee la última línea de la respuesta del modelo: FINAL: {json}.
 
 Se lee con código y no con otro modelo: no gasta cupo y, si algo no cuadra, se descarta la
-respuesta en vez de adivinar.
+respuesta en vez de adivinar. Los errores no dicen qué valor había: el registro de GitHub es público.
 """
 from __future__ import annotations
 
 import json
 import math
 import re
+import unicodedata
 from datetime import UTC, datetime
 from itertools import pairwise
 
@@ -25,40 +26,52 @@ class RespuestaIlegible(ValueError):
 
 
 def _final(texto: str) -> dict:
-    marcas = list(re.finditer(r"FINAL\s*:", texto))
+    marcas = list(re.finditer(r"FINAL[*_\s]*:[*_`\s]*(?:json)?\s*(?=\{)", texto, re.IGNORECASE))
     if not marcas:
-        raise RespuestaIlegible("No hay línea FINAL")
-    resto = texto[marcas[-1].end():]
-    inicio = resto.find("{")
-    if inicio < 0:
-        raise RespuestaIlegible("FINAL sin datos")
+        raise RespuestaIlegible("No hay línea FINAL con datos")
     try:
-        datos, _ = json.JSONDecoder().raw_decode(resto[inicio:])
+        datos, _ = json.JSONDecoder().raw_decode(texto[marcas[-1].end():])
     except ValueError as e:
-        raise RespuestaIlegible(f"FINAL mal escrito: {e}") from e
+        raise RespuestaIlegible("FINAL mal escrito") from e
     return datos
 
 
 def _numero(x) -> float:
+    if isinstance(x, str) and re.fullmatch(r"\s*-?\d+(\.\d+)?\s*%?\s*", x):
+        x = float(x.strip(" %"))
     if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
-        raise RespuestaIlegible(f"No es un número: {x!r}")
+        raise RespuestaIlegible("No es un número")
     return float(x)
+
+
+PARECIDOS = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "´": "'", "`": "'", "–": "-", "—": "-", "−": "-"})
+
+
+def _nombre(x: str) -> str:
+    """Nombre de una opción sin lo que los modelos cambian al copiarlo: espacios, comillas, guiones, mayúsculas."""
+    return " ".join(unicodedata.normalize("NFC", x).translate(PARECIDOS).split()).casefold()
 
 
 def binaria(texto: str) -> float:
     p = _numero(_final(texto).get("probability"))
     if not 0 <= p <= 100:
-        raise RespuestaIlegible(f"Probabilidad fuera de rango: {p}")
+        raise RespuestaIlegible("Probabilidad fuera de rango")
+    if 0 < p <= 1:
+        raise RespuestaIlegible("Probabilidad dudosa: puede ser una fracción de 1")
     return min(MAXIMO, max(MINIMO, p / 100))
 
 
 def opciones(texto: str, nombres: list[str]) -> PredictedOptionList:
     datos = _final(texto)
     if set(datos) != set(nombres):
-        raise RespuestaIlegible(f"Opciones distintas de las de la pregunta: {sorted(datos)}")
+        datos = {_nombre(n): v for n, v in datos.items()}
+        claves = [_nombre(n) for n in nombres]
+        if len(set(claves)) != len(nombres) or set(datos) != set(claves):
+            raise RespuestaIlegible("Opciones distintas de las de la pregunta")
+        datos = {n: datos[c] for n, c in zip(nombres, claves, strict=True)}
     valores = [_numero(datos[n]) for n in nombres]
     if min(valores) < 0 or not 95 <= sum(valores) <= 105:
-        raise RespuestaIlegible(f"Las probabilidades suman {sum(valores)}")
+        raise RespuestaIlegible("Las probabilidades no suman 100")
     return repartir(nombres, valores)
 
 
@@ -78,7 +91,7 @@ def repartir(nombres: list[str], pesos: list[float]) -> PredictedOptionList:
 def percentiles(texto: str, fechas: bool = False) -> list[Percentile]:
     datos = _final(texto)
     if set(datos) != {str(p) for p in PERCENTILES}:
-        raise RespuestaIlegible(f"Percentiles distintos de los pedidos: {sorted(datos)}")
+        raise RespuestaIlegible("Percentiles distintos de los pedidos")
     valores = [_fecha(datos[str(p)]) if fechas else _numero(datos[str(p)]) for p in PERCENTILES]
     if any(a > b for a, b in pairwise(valores)):
         raise RespuestaIlegible("Los percentiles no van de menor a mayor")
@@ -90,10 +103,10 @@ def _fecha(x) -> float:
     texto = str(x).strip()
     margen = {"<": -DIA, ">": DIA}.get(texto[:1], 0)
     texto = texto.lstrip("<>= ")
-    for leer in (datetime.fromisoformat, lambda t: datetime.strptime(t, "%B %d, %Y").replace(tzinfo=UTC)):
+    for formato in (None, "%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y"):
         try:
-            d = leer(texto)
+            d = datetime.strptime(texto, formato) if formato else datetime.fromisoformat(texto)
         except ValueError:
             continue
         return (d if d.tzinfo else d.replace(tzinfo=UTC)).timestamp() + margen
-    raise RespuestaIlegible(f"Fecha ilegible: {x!r}")
+    raise RespuestaIlegible("Fecha ilegible")

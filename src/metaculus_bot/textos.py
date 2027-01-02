@@ -59,8 +59,9 @@ Give extra weight to the status quo: the world usually changes slowly."""
 def binaria(q: MetaculusQuestion, noticias: str) -> str:
     return _comun(q, noticias) + """
 
-End with one last line, exactly in this format, with your probability of Yes from 0 to 100:
-FINAL: {"probability": 0}"""
+End with one last line, exactly in this format, with your probability of Yes as a percentage from 2 to 98
+(85 means 85%; never write it as a fraction like 0.85):
+FINAL: {"probability": 50}"""
 
 
 def opciones(q: MultipleChoiceQuestion, noticias: str) -> str:

@@ -2,7 +2,7 @@
 import pytest
 import requests
 
-from metaculus_bot import lectura, modelos, noticias
+from metaculus_bot import bot, lectura, modelos, noticias
 from metaculus_bot.lectura import RespuestaIlegible
 
 
@@ -35,7 +35,7 @@ def test_binaria_usa_la_ultima_linea_final_y_recorta():
 
 
 @pytest.mark.parametrize("texto", [
-    "Creo que 30 %", "FINAL: nada", 'FINAL: {"probability": 130}', 'FINAL: {"probability": "30"}',
+    "Creo que 30 %", "FINAL: nada", 'FINAL: {"probability": 130}', 'FINAL: {"probability": "treinta"}',
     'FINAL: {"probability": NaN}', 'FINAL: {"probability": true}', 'FINAL: {"probability"', 'FINAL: {}',
 ])
 def test_binaria_ilegible(texto):
@@ -122,7 +122,7 @@ def test_saturado_o_lento_cambia_de_modelo(monkeypatch):
 def test_sin_ligeros_no_los_usa(monkeypatch):
     g, pedidos, _ = gemini_con(monkeypatch, lambda m, n: ok("si") if "lite" in m else Resp(503))
     with pytest.raises(modelos.SinCupo):
-        g.preguntar("t", ("gemini-helium",), ligeros=False)
+        g.preguntar("t", ("gemini-helium",), bot.BUENOS)
     assert not any("lite" in m for m in pedidos)
 
 
@@ -130,7 +130,7 @@ def test_clave_mala_y_modelo_de_pago(monkeypatch):
     g, pedidos, _ = gemini_con(monkeypatch, lambda m, n: Resp(403))
     with pytest.raises(modelos.ErrorDeClave):
         g.preguntar("t", ("gemini-helium",))
-    assert len(pedidos) == 1
+    assert len(pedidos) == len(modelos.MODELOS_GRATIS) and "403" in g.clave_rechazada
     with pytest.raises(ValueError):
         g.preguntar("t", ("gemini-3.1-pro-preview",))
 
@@ -159,10 +159,73 @@ def test_pide_razonar_y_si_no_se_admite_pregunta_sin_ello(monkeypatch):
     def post(url, **kw):
         nivel = kw["json"].get("generationConfig", {}).get("thinkingConfig", {}).get("thinkingLevel")
         niveles.append(nivel)
-        return Resp(400) if nivel else ok("si")
+        return Resp(400, {"error": {"message": "Thinking level is not supported"}}) if nivel else ok("si")
 
     monkeypatch.setattr(modelos.requests, "post", post)
     g = modelos.Gemini("clave", dormir=lambda s: None)
     assert g.preguntar("t", ("gemini-helium",)) == ("si", "gemini-helium")
     g.preguntar("t", ("gemini-helium",))
     assert niveles == ["high", None, None]  # la segunda vez ya no gasta un intento
+
+
+@pytest.mark.parametrize("valor", [0.85, 0.3, 1])
+def test_una_fraccion_no_se_toma_por_porcentaje(valor):
+    with pytest.raises(RespuestaIlegible):
+        lectura.binaria(f'FINAL: {{"probability": {valor}}}')
+
+
+def test_lectura_admite_variantes_de_formato():
+    for texto in ('**FINAL**: {"probability": 40}', 'Final: {"probability": "40%"}', 'FINAL:\n```json\n{"probability": 40}\n```'):
+        assert lectura.binaria(texto) == 0.4
+    for dia in ("Jan 5, 2027", "5 January 2027"):
+        assert lectura._fecha(dia) == lectura._fecha("2027-01-05")
+    r = lectura.opciones('FINAL: {"Sí": 60, "it\'s no": 40}', ["Sí ", "It’s no"]).predicted_options
+    assert [o.option_name for o in r] == ["Sí ", "It’s no"] and r[0].probability > 0.5
+
+
+def test_los_errores_no_enseñan_el_valor():
+    for leer, texto in (
+        (lectura.binaria, 'FINAL: {"probability": 777}'),
+        (lambda t: lectura.opciones(t, ["A", "B"]), 'FINAL: {"A": 777, "B": 1}'),
+        (lectura.percentiles, 'FINAL: {"5": 777}'),
+    ):
+        with pytest.raises(RespuestaIlegible) as e:
+            leer(texto)
+        assert "777" not in str(e.value)
+
+
+def test_respuesta_cortada_vacia_o_rara_cambia_de_modelo(monkeypatch):
+    class NoJson(Resp):
+        def json(self):
+            raise ValueError("no es JSON")
+
+    cortada = ok('FINAL: {"probability": 0}')
+    cortada._datos["candidates"][0]["finishReason"] = "MAX_TOKENS"
+    fallo = {"gemini-helium": cortada, "gemini-4-hydrogen": ok(""), "gemini-3.8-flash": NoJson(),
+             "gemini-3.6-flash": Resp(429, {"error": {"details": None}})}
+    g, pedidos, _ = gemini_con(monkeypatch, lambda m, n: fallo.get(m) or ok("si"))
+    assert g.preguntar("t", ("gemini-helium",)) == ("si", "gemini-3.5-flash-lite")
+    assert pedidos[:3] == ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"]
+
+
+def test_un_modelo_prohibido_no_es_una_clave_mala(monkeypatch):
+    g, _, _ = gemini_con(monkeypatch, lambda m, n: Resp(403) if m == "gemini-helium" else ok("si"))
+    assert g.preguntar("t", ("gemini-helium",)) == ("si", "gemini-4-hydrogen")
+    assert g.clave_rechazada == ""
+
+
+def test_un_modelo_colgado_descansa_mas_que_el_plazo():
+    assert modelos.DESCANSO_LENTO > 4 * modelos.Gemini("clave")._plazo
+
+
+def test_noticias_reintenta_un_corte_de_red(monkeypatch):
+    veces = []
+
+    def pedir(metodo, url, headers, **kw):
+        veces.append(url)
+        if len(veces) == 1:
+            raise requests.ConnectionError
+        return Resp(datos={"results": []})
+
+    monkeypatch.setattr(noticias.requests, "request", pedir)
+    assert noticias.Buscador(dormir=lambda s: None).buscar("a") == [] and len(veces) == 2

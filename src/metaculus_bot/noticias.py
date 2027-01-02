@@ -13,6 +13,8 @@ BASE = "https://api.keenable.ai/v1"
 TITULO = "metaculus-bot"
 PAGINAS_ENTERAS = 3
 LARGO_PAGINA = 5000
+INTENTOS = 3
+ASKNEWS_VACIO = "No articles were found"  # lo que devuelve la librería cuando no hay nada
 
 
 class Buscador:
@@ -26,8 +28,14 @@ class Buscador:
             cabeceras["X-API-Key"] = self._clave
         else:
             ruta += "/public"
-        for intento in range(3):
-            r = requests.request(metodo, f"{BASE}/{ruta}", headers=cabeceras, timeout=45, **kw)
+        for intento in range(INTENTOS):
+            try:
+                r = requests.request(metodo, f"{BASE}/{ruta}", headers=cabeceras, timeout=45, **kw)
+            except (requests.ConnectionError, requests.Timeout):
+                if intento == INTENTOS - 1:
+                    raise
+                self._dormir(5 * (intento + 1))
+                continue
             if r.status_code == 429 or r.status_code >= 500:
                 pedido = r.headers.get("Retry-After", "")
                 self._dormir(min(float(pedido) if pedido.isdigit() else 5 * (intento + 1), 60))
@@ -81,7 +89,8 @@ async def asknews(pregunta: str) -> str:
     from forecasting_tools import AskNewsSearcher
 
     try:
-        return await AskNewsSearcher().get_formatted_news_async(pregunta)
+        texto = await AskNewsSearcher().get_formatted_news_async(pregunta)
+        return "" if ASKNEWS_VACIO in texto else texto
     except Exception as e:  # noqa: BLE001 - la librería lanza tipos muy distintos
         logger.warning("AskNews falla: %s", type(e).__name__)
         return ""

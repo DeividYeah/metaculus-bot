@@ -29,7 +29,8 @@ MODELOS_GRATIS = (
 MODELOS_LIGEROS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 ESPERA_MAXIMA = 90  # segundos; si Google pide esperar más, se cambia de modelo
-DESCANSO = 300  # segundos sin volver a probar un modelo saturado o demasiado lento
+DESCANSO = 300  # segundos sin volver a probar un modelo saturado
+DESCANSO_LENTO = 2700  # si no contesta a tiempo; más que el plazo, o caducaría mientras se espera a otro
 INTENTOS = 3
 # El cupo va por peticiones, así que pensar más no cuesta. Sin pedirlo, los modelos pequeños apenas razonan
 # ("minimal") y los demás se quedan en "medium": ai.google.dev/gemini-api/docs/generate-content/thinking
@@ -56,6 +57,8 @@ class Gemini:
         self._agotados: set[str] = set()
         self._descansan: dict[str, float] = {}  # modelo -> cuándo se puede volver a probar
         self._sin_nivel: set[str] = set()  # modelos que no admiten que se les pida razonar más
+        self._prohibidos: set[str] = set()  # modelos que responden 403
+        self.clave_rechazada = ""  # motivo, para que main avise
         self._cerrojo = threading.Lock()
 
     def olvidar_agotados(self) -> None:
@@ -64,15 +67,13 @@ class Gemini:
             self._agotados.clear()
 
     def preguntar(
-        self, texto: str, preferidos: tuple[str, ...], ligeros: bool = True
+        self, texto: str, preferidos: tuple[str, ...], admitidos: tuple[str, ...] = MODELOS_GRATIS
     ) -> tuple[str, str]:
-        """Devuelve (respuesta, modelo que ha contestado). Sin ligeros, solo valen los modelos buenos."""
-        desconocidos = set(preferidos) - set(MODELOS_GRATIS)
+        """Devuelve (respuesta, modelo que ha contestado). Solo pregunta a los admitidos."""
+        desconocidos = {*preferidos, *admitidos} - set(MODELOS_GRATIS)
         if desconocidos:
             raise ValueError(f"Modelos fuera de la lista gratis: {sorted(desconocidos)}")
-        orden = list(dict.fromkeys((*preferidos, *MODELOS_GRATIS)))
-        if not ligeros:
-            orden = [m for m in orden if m not in MODELOS_LIGEROS]
+        orden = [m for m in dict.fromkeys((*preferidos, *MODELOS_GRATIS)) if m in admitidos]
         fallos = []
         for modelo in orden:
             if modelo in self._agotados:
@@ -103,18 +104,18 @@ class Gemini:
             except requests.RequestException as e:
                 motivo = type(e).__name__
                 if isinstance(e, requests.Timeout):
-                    self._descansan[modelo] = time.monotonic() + DESCANSO
+                    self._descansan[modelo] = time.monotonic() + DESCANSO_LENTO
                     return None, motivo
                 self._dormir(5 * (intento + 1))
                 continue
 
             if r.status_code == 200:
-                respuesta = _texto(r.json())
+                respuesta, motivo = _texto(r)
                 if respuesta:
                     logger.info("%s contesta en %.0f s", modelo, time.monotonic() - inicio)
+                    self._prohibidos.discard(modelo)
                     return respuesta, ""
-                motivo = "respuesta vacía"
-                continue
+                return None, motivo  # insistir en el mismo modelo gastaría más cupo
             if r.status_code == 429:
                 diario, espera = _leer_429(r)
                 logger.info("%s: límite %s, esperar %.0f s", modelo, _cuotas(r), espera)
@@ -125,10 +126,13 @@ class Gemini:
                 motivo = "demasiadas peticiones seguidas"
                 self._dormir(espera + 1)
                 continue
-            if r.status_code in (401, 403) or "API_KEY_INVALID" in r.text:
-                raise ErrorDeClave(f"Google rechaza la clave (HTTP {r.status_code})")
+            if r.status_code == 403:  # puede ser solo este modelo; si son todos, es la clave
+                self._prohibidos.add(modelo)
+            if r.status_code == 401 or "API_KEY_INVALID" in r.text or self._prohibidos == set(MODELOS_GRATIS):
+                self.clave_rechazada = f"Google rechaza la clave (HTTP {r.status_code})"
+                raise ErrorDeClave(self.clave_rechazada)
             motivo = f"HTTP {r.status_code}"
-            if r.status_code == 400 and modelo not in self._sin_nivel:
+            if r.status_code == 400 and "think" in r.text.lower() and modelo not in self._sin_nivel:
                 logger.info("%s no admite razonamiento alto, se le pregunta sin él", modelo)
                 self._sin_nivel.add(modelo)
                 continue
@@ -144,11 +148,18 @@ class Gemini:
         return None, motivo
 
 
-def _texto(datos: dict) -> str:
-    """Junta el texto de la respuesta, sin las partes de razonamiento interno."""
-    candidatos = datos.get("candidates") or [{}]
-    partes = (candidatos[0].get("content") or {}).get("parts") or []
-    return "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
+def _texto(r: requests.Response) -> tuple[str, str]:
+    """(texto de la respuesta sin el razonamiento interno, motivo si no sirve)."""
+    try:
+        candidato = (r.json().get("candidates") or [{}])[0]
+        partes = (candidato.get("content") or {}).get("parts") or []
+        texto = "".join(p.get("text") or "" for p in partes if not p.get("thought")).strip()
+    except (ValueError, AttributeError, TypeError):
+        return "", "respuesta que no se entiende"
+    fin = candidato.get("finishReason") or "STOP"
+    if fin != "STOP":  # cortada a medias: podría leerse un número que no es el final
+        return "", f"respuesta incompleta ({fin})"
+    return texto, "" if texto else "respuesta vacía"
 
 
 def _cuotas(r: requests.Response) -> str:
@@ -160,7 +171,7 @@ def _leer_429(r: requests.Response) -> tuple[bool, float]:
     """(es el cupo del día, segundos que pide esperar)."""
     diario, espera = False, 30.0
     try:
-        detalles = r.json()["error"].get("details", [])
+        detalles = r.json()["error"].get("details") or []
     except (ValueError, KeyError, TypeError, AttributeError):
         return diario, espera
     for d in detalles:

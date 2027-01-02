@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: pronosticos
+  group: pruebas      # aparte de minibench, que está casi siempre en marcha
   cancel-in-progress: false
 jobs:
   prueba:

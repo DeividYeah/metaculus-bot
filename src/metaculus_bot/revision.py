@@ -52,19 +52,26 @@ def leer(cliente: MetaculusClient, preguntas: Iterable) -> list[Respuesta]:
     """Pide a Metaculus el detalle de cada pregunta contestada; el listado general no trae las notas."""
     yo = cliente.get_current_user_id()
     ahora = datetime.now(UTC)
-    respuestas = []
+    respuestas, fallidas = [], 0
     for q in preguntas:
         # El registro de GitHub es público: de lo que sigue abierto no se enseña nada.
         if not q.already_forecasted or q.close_time is None or q.close_time > ahora:
             continue
-        post = _pedir(cliente, f"posts/{q.id_of_post}/")
+        try:
+            post = _pedir(cliente, f"posts/{q.id_of_post}/")
+            comentarios = _pedir(cliente, "comments/", post=q.id_of_post, author=yo, is_private="true", limit=20)
+        except requests.RequestException as e:
+            fallidas += 1
+            logger.warning("No se pudo leer %s: %s", q.page_url, type(e).__name__)
+            continue
         candidatas = [post.get("question") or {}, *(post.get("group_of_questions") or {}).get("questions", [])]
         pregunta = next((p for p in candidatas if p.get("id") == q.id_of_question), {})
-        comentarios = _pedir(cliente, "comments/", post=q.id_of_post, author=yo, is_private="true", limit=20)
         textos = [c.get("text", "") for c in comentarios.get("results", [])]
         notas = (pregunta.get("my_forecasts") or {}).get("score_data") or {}
         respuestas.append(Respuesta(q.page_url, pregunta.get("type", "?"), pregunta.get("resolution"),
                                     notas.get(NOTA), MODELO.findall("\n".join(textos))))
+    if fallidas:
+        print(f"AVISO: {fallidas} preguntas no se pudieron leer y faltan en el informe")
     return respuestas
 
 

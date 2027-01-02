@@ -10,7 +10,7 @@ import pytest
 from forecasting_tools import BinaryQuestion
 
 import main
-from metaculus_bot.bot import MARGEN, BotGratis, Memoria, _cierra_en
+from metaculus_bot.bot import BUENOS, MARGEN, BotGratis, Memoria, _cierra_en
 from metaculus_bot.lectura import PERCENTILES
 from metaculus_bot.metaculus import Cliente
 from metaculus_bot.modelos import MODELOS_GRATIS, ErrorDeClave, SinCupo
@@ -287,7 +287,7 @@ def test_pregunta_ilegible_no_se_come_el_cupo_bueno(metaculus):
 
     for _ in range(30):
         main.vuelta(hacer_bot(Mudo(), BuscadorFalso(), memoria, cliente), cliente, "x", {})
-    assert len(buenas) <= 6 and len(todas) <= 33
+    assert len(buenas) <= 6 and len(todas) <= 13
 
 
 def test_lee_todas_las_paginas_y_avisa_de_las_ilegibles(metaculus, monkeypatch):
@@ -297,6 +297,8 @@ def test_lee_todas_las_paginas_y_avisa_de_las_ilegibles(metaculus, monkeypatch):
     enviado["posts"].append(post(9, "tipo nuevo"))
     enviado["posts"].append(post(10, "binary"))
     assert {q.id_of_post for q in cliente.preguntas("x")} == {1, 2, 3, 4, 5, 10}
+    assert cliente.ilegibles == set()  # en el listado general no se avisa: puede ser una ya cerrada
+    cliente.preguntas("x", abiertas=True)
     assert cliente.ilegibles == {9}
 
 
@@ -326,10 +328,10 @@ def correr_main(monkeypatch, cliente, gemini):
 def test_sale_en_rojo_si_se_pierde_una_entre_ejecuciones(metaculus, monkeypatch, capsys):
     cliente, enviado = metaculus
     gemini = GeminiFalso()
-    gemini.olvidar_agotados, gemini.clave_rechazada = (lambda: None), ""
+    gemini.olvidar_agotados, gemini.clave_rechazada, gemini.no_sirven = (lambda: None), "", set()
     poner_cierre(enviado, datetime.now(UTC) + timedelta(hours=5), solo=(2, 5))
     assert correr_main(monkeypatch, cliente, gemini) == 0
-    perdida = post(1, "binary", scheduled_close_time=(datetime.now(UTC) - timedelta(hours=1)).isoformat())
+    perdida = post(1, "binary", scheduled_close_time=(datetime.now(UTC) - timedelta(minutes=10)).isoformat())
     enviado["posts"].append({**perdida, "scheduled_close_time": perdida["question"]["scheduled_close_time"]})
     monkeypatch.setattr(main, "vuelta", lambda *a: 0)  # ya cerrada: la vuelta no la ve
     assert correr_main(monkeypatch, cliente, gemini) == 1
@@ -340,7 +342,7 @@ def test_sale_en_rojo_si_google_rechaza_la_clave(metaculus, monkeypatch, capsys)
     cliente, _ = metaculus
 
     class Rechaza(GeminiFalso):
-        clave_rechazada = ""
+        clave_rechazada, no_sirven = "", set()
 
         def olvidar_agotados(self):
             pass
@@ -351,3 +353,22 @@ def test_sale_en_rojo_si_google_rechaza_la_clave(metaculus, monkeypatch, capsys)
 
     assert correr_main(monkeypatch, cliente, Rechaza()) == 1
     assert "rechaza la clave" in capsys.readouterr().out
+
+
+def test_comentarios_caidos_no_hacen_esperar(metaculus, monkeypatch):
+    cliente, enviado = metaculus
+    esperas = []
+    monkeypatch.setattr("time.sleep", esperas.append)
+    enviado["comentario_roto"] = True
+    cliente.comentarios = [(i, "x") for i in range(20)]
+    cliente.reintentar_comentarios()
+    assert sum(esperas) < 5 and len(cliente.comentarios) == 20
+
+
+def test_sale_en_rojo_si_ningun_modelo_bueno_sirve(metaculus, monkeypatch, capsys):
+    cliente, enviado = metaculus
+    gemini = GeminiFalso()
+    gemini.olvidar_agotados, gemini.clave_rechazada, gemini.no_sirven = (lambda: None), "", set(BUENOS)
+    poner_cierre(enviado, datetime.now(UTC) + timedelta(hours=5), solo=(5,))
+    assert correr_main(monkeypatch, cliente, gemini) == 1
+    assert "AVERÍA" in capsys.readouterr().out

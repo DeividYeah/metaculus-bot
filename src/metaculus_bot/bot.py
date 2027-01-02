@@ -42,7 +42,7 @@ MINIMO = 2  # pronósticos necesarios cuando aún queda tiempo
 
 # Respuestas que no se entienden, por pregunta. Una pregunta rara no puede comerse el cupo de las demás.
 RECHAZOS_BUENOS = 4  # a partir de aquí, solo se pregunta a los modelos ligeros, que tienen cupo de sobra
-RECHAZOS = 30  # y a partir de aquí, a ninguno
+RECHAZOS = 10  # y a partir de aquí, a ninguno
 
 
 class SinNoticias(RuntimeError):
@@ -57,11 +57,13 @@ class Memoria:
     """Lo ya conseguido de cada pregunta, para que un reintento no vuelva a gastar cupo."""
 
     def __init__(self) -> None:
+        self.consultas: dict[int | None, list[str]] = {}
         self.noticias: dict[int | None, str] = {}
         self.pronosticos: dict[int | None, list[ReasonedPrediction]] = {}
         self.rechazos: Counter[int | None] = Counter()
 
     def olvidar(self, pregunta: int | None) -> None:
+        self.consultas.pop(pregunta, None)
         self.noticias.pop(pregunta, None)
         self.pronosticos.pop(pregunta, None)
         self.rechazos.pop(pregunta, None)
@@ -122,13 +124,16 @@ class BotGratis(ForecastBot):
         guardado = self._memoria.noticias.get(question.id_of_question)
         if guardado:
             return guardado
-        try:
-            texto, _ = await asyncio.to_thread(
-                self._gemini.preguntar, textos.consultas(question), MODELOS_LIGEROS
-            )
-            consultas = [x.strip(" -*\"") for x in texto.splitlines() if x.strip()][:3]
-        except SinCupo:
-            consultas = []
+        consultas = self._memoria.consultas.get(question.id_of_question, [])
+        if not consultas:
+            try:
+                texto, _ = await asyncio.to_thread(
+                    self._gemini.preguntar, textos.consultas(question), MODELOS_LIGEROS
+                )
+                consultas = [x.strip(" -*\"") for x in texto.splitlines() if x.strip()][:3]
+                self._memoria.consultas[question.id_of_question] = consultas
+            except SinCupo:
+                pass
         web = await asyncio.to_thread(self._buscador.informe, consultas or [question.question_text])
         informe = "\n\n".join(x for x in (await asknews(question.question_text), web) if x)
         if informe:

@@ -58,6 +58,7 @@ class Gemini:
         self._descansan: dict[str, float] = {}  # modelo -> cuándo se puede volver a probar
         self._sin_nivel: set[str] = set()  # modelos que no admiten que se les pida razonar más
         self._prohibidos: set[str] = set()  # modelos que responden 403
+        self.no_sirven: set[str] = set()  # modelos que rechazan la petición por algo que no es el cupo
         self.clave_rechazada = ""  # motivo, para que main avise
         self._cerrojo = threading.Lock()
 
@@ -114,6 +115,7 @@ class Gemini:
                 if respuesta:
                     logger.info("%s contesta en %.0f s", modelo, time.monotonic() - inicio)
                     self._prohibidos.discard(modelo)
+                    self.no_sirven.discard(modelo)
                     return respuesta, ""
                 return None, motivo  # insistir en el mismo modelo gastaría más cupo
             if r.status_code == 429:
@@ -137,6 +139,7 @@ class Gemini:
                 self._sin_nivel.add(modelo)
                 continue
             if r.status_code < 500:  # modelo retirado o petición no admitida: probar otro
+                self.no_sirven.add(modelo)
                 with self._cerrojo:
                     self._agotados.add(modelo)
                 return None, motivo
@@ -175,7 +178,7 @@ def _leer_429(r: requests.Response) -> tuple[bool, float]:
     except (ValueError, KeyError, TypeError, AttributeError):
         return diario, espera
     for d in detalles:
-        for v in d.get("violations", []):
+        for v in d.get("violations") or []:
             # Límite 0 = el modelo no tiene nivel gratis para este proyecto.
             if "PerDay" in v.get("quotaId", "") or str(v.get("quotaValue", "")) == "0":
                 diario = True

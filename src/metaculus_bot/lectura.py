@@ -26,11 +26,13 @@ class RespuestaIlegible(ValueError):
 
 
 def _final(texto: str) -> dict:
-    marcas = list(re.finditer(r"FINAL[*_\s]*:[*_`\s]*(?:json)?\s*(?=\{)", texto, re.IGNORECASE))
-    if not marcas:
+    marcas = list(re.finditer(r"\bFINAL[*_\s]*:[*_`\s]*(?:json)?\s*", texto, re.IGNORECASE))
+    # Manda la última, lleve datos o no: si el modelo se corrigió sin repetir el formato, no vale lo anterior.
+    resto = texto[marcas[-1].end():] if marcas else ""
+    if not resto.startswith("{"):
         raise RespuestaIlegible("No hay línea FINAL con datos")
     try:
-        datos, _ = json.JSONDecoder().raw_decode(texto[marcas[-1].end():])
+        datos, _ = json.JSONDecoder().raw_decode(resto)
     except ValueError as e:
         raise RespuestaIlegible("FINAL mal escrito") from e
     return datos

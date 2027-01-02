@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 import dotenv
 from forecasting_tools import MetaculusClient, MetaculusQuestion
 
-from metaculus_bot.bot import BotGratis, Memoria
+from metaculus_bot.bot import BUENOS, BotGratis, Memoria
 from metaculus_bot.metaculus import Cliente
 from metaculus_bot.modelos import Gemini
 from metaculus_bot.noticias import Buscador
@@ -34,7 +34,7 @@ TORNEOS = {
 }
 
 
-REPASO = timedelta(hours=3)  # al acabar, hasta dónde se miran atrás las preguntas ya cerradas
+REPASO = timedelta(minutes=30)  # al acabar, hasta dónde se miran atrás las preguntas ya cerradas
 
 
 def _clave(q: MetaculusQuestion) -> str:
@@ -46,7 +46,6 @@ def vuelta(
     maximo: int | None = None,
 ) -> int:
     """Una pasada por las preguntas abiertas. Devuelve cuántas contesta y anota en pendientes las que fallan."""
-    cliente.reintentar_comentarios()
     abiertas = cliente.preguntas(torneo, abiertas=True)
     for q in abiertas:
         if q.already_forecasted:  # el envío entró aunque la respuesta de Metaculus se perdiera
@@ -65,6 +64,7 @@ def vuelta(
             contestadas += 1
             pendientes.pop(clave, None)
             print(f"  contestada: {clave}")
+    cliente.reintentar_comentarios()  # al final: no deben retrasar los pronósticos
     return contestadas
 
 
@@ -161,6 +161,8 @@ def main() -> int:
             cliente.reintentar_comentarios()
         except Exception as e:  # noqa: BLE001 - sin este repaso no se sabe si falta algo: cuenta como avería
             averia = averia or f"{type(e).__name__} en el repaso final"
+    if not averia and gemini.no_sirven >= set(BUENOS):
+        averia = "Google rechaza las peticiones a todos los modelos buenos, y no es por el cupo"
     for k in perdidas:
         print(f"  PERDIDA: {k}")
     if cliente.ilegibles:

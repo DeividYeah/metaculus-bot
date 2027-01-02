@@ -229,3 +229,16 @@ def test_noticias_reintenta_un_corte_de_red(monkeypatch):
 
     monkeypatch.setattr(noticias.requests, "request", pedir)
     assert noticias.Buscador(dormir=lambda s: None).buscar("a") == [] and len(veces) == 2
+
+
+def test_si_el_modelo_se_corrige_no_vale_lo_anterior():
+    with pytest.raises(RespuestaIlegible):
+        lectura.binaria('FINAL: {"probability": 50}\nWait, I change my mind.\nFINAL: 90%')
+
+
+def test_429_sin_detalle_y_modelos_que_no_sirven(monkeypatch):
+    raro = Resp(429, {"error": {"details": [{"violations": None, "retryDelay": "1s"}]}})
+    g, _, _ = gemini_con(monkeypatch, lambda m, n: raro if n == 1 else Resp(400))
+    with pytest.raises(modelos.SinCupo):
+        g.preguntar("t", ("gemini-helium",))
+    assert g.no_sirven == set(modelos.MODELOS_GRATIS)
